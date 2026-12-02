@@ -40,6 +40,7 @@
 - **🔊 Surround failsafe no longer cuts the sound on interlaced channels**
 - **🔐 Pause and rewind works on AES-128 encrypted HLS channels**
 - **📺 Continue chip and "Last channel" no longer show a channel from a deleted playlist**
+- **📺 Live TV keeps playing on ExoPlayer after a stream splice drops a burst of frames**
 
 ## core-1.0.72 — 2026-11-22
 
