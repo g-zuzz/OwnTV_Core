@@ -1,6 +1,7 @@
 package tv.own.owntv.player
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Test
 
 /** The softer tier below [FrameDropWatch]: judder that never becomes a slideshow. */
@@ -56,5 +57,25 @@ class SmoothnessWatchTest {
         w.run(40, shownPerPoll = 112, droppedPerPoll = 38)
         w.reset()
         assertEquals(1, w.run(40, shownPerPoll = 112, droppedPerPoll = 38))
+    }
+
+    @Test
+    fun `a stream splice's drop to keyframe does not hint the other engine`() {
+        // The burst FrameDropWatchTest replays: over a 30 s window it is more than 20 % of the frames.
+        val steps = List(8) { 75L to 0L } + listOf(70L to 254L, 5L to 30L) + List(4) { 0L to 0L } + List(20) { 75L to 0L }
+        var f = 0L; var d = 0L
+        val w = SmoothnessWatch()
+        assertFalse(steps.map { (df, dd) -> f += df; d += dd; w.poll(f, d) }.any { it })
+    }
+
+    @Test
+    fun `any steady rate gets the same verdict as the whole-window rule alone`() {
+        for (shown in 0L..200L step 4) for (dropped in 0L..100L step 2) {
+            val n = SmoothnessWatch.WINDOW_POLLS.toLong()
+            val d = dropped * n; val s = shown * n
+            val expected = d >= SmoothnessWatch.MIN_DROPS && d * 100 > (d + s) * SmoothnessWatch.MAX_DROP_PERCENT
+            val fired = SmoothnessWatch().run(SmoothnessWatch.WINDOW_POLLS + 1, shownPerPoll = shown, droppedPerPoll = dropped)
+            assertEquals("shown=$shown dropped=$dropped", if (expected) 1 else 0, fired)
+        }
     }
 }
