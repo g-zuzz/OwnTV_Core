@@ -96,12 +96,14 @@ class LiveTuneControllerTest {
         var preference = EnginePreference.EXO_FIRST
         var budgetSecs = 30
         var sourceDelayMs = 0L
+        /** The channel's playlist; null for none, as most tests need. */
+        var source: SourceEntity? = null
         val pins = mutableListOf<Boolean>()
         val events = mutableListOf<PlayerFailureReason>()
 
         override suspend fun sourceOf(sourceId: Long): SourceEntity? {
             if (sourceDelayMs > 0) delay(sourceDelayMs)
-            return null
+            return source
         }
         override fun needsResolve(source: SourceEntity?) = false
         override suspend fun resolve(source: SourceEntity, cmd: String): String? = null
@@ -122,6 +124,17 @@ class LiveTuneControllerTest {
         name = "ch$id",
         streamUrl = "http://tune-controller-test.invalid/live/$id.ts",
     )
+
+    /** An Xtream playlist with "Prefer HLS" on: every `.ts` channel also has an `.m3u8`. */
+    private val preferHls = SourceEntity(
+        id = 1,
+        name = "X",
+        type = tv.own.owntv.core.model.SourceType.XTREAM,
+        url = "http://tune-controller-test.invalid",
+        preferHls = true,
+    )
+
+    private fun hls(channel: ChannelEntity) = channel.streamUrl.removeSuffix(".ts") + ".m3u8"
 
     private fun TestScope.controller(engines: FakeEngines, host: FakeHost) =
         LiveTuneController(backgroundScope, engines, host)
@@ -220,6 +233,73 @@ class LiveTuneControllerTest {
         stallAfterPlayingWithNoFallback(engines)
         assertTrue(engines.log.any { it.startsWith("mpv:") })
         assertFalse(engines.log.contains("exo-abandon"))
+    }
+
+    @Test
+    fun `a channel ExoPlayer gives up on hours after it opened goes to mpv, and the ladder still ends`() = runTest {
+        val engines = FakeEngines()
+        val host = FakeHost(this).apply { budgetSecs = 10 }
+        val c = controller(engines, host)
+        c.tune(channel(41))
+        runCurrent()
+        val later = CompletableDeferred<String>().also { engines.exoLaterFailure = it }
+        engines.exoWatch!!.complete(null)
+        advanceTimeBy(5 * 60 * 60_000L) // hours into the programme: the opening budget is long spent
+        // ExoPlayer's own verdict (a slideshow, a third frozen picture): failed, and not reconnecting.
+        engines.exoFailed = true
+        later.complete("ExoPlayer gave up mid-stream: frames dropped faster than shown")
+        advanceTimeBy(OwnTVPlayer.SURFACE_HANDOFF_MS + 1)
+        assertFalse(c.liveOnExo.value)
+        assertTrue(engines.log.contains("mpv:${channel(41).streamUrl}"))
+        assertFalse(engines.log.contains("exo-abandon"))
+        // Each rung at most once: mpv failing too ends the tune.
+        engines.mpvWatch!!.complete(MpvOutcome(opened = false, error = "nope"))
+        runCurrent()
+        assertEquals("mpv-abandon", engines.log.last())
+        assertEquals(listOf(PlayerFailureReason.LIVE_FALLBACK, PlayerFailureReason.LIVE_NO_FALLBACK), host.events)
+    }
+
+    @Test
+    fun `after playing, ExoPlayer's give-up goes to the other engine first and teaches no format lesson`() = runTest {
+        LiveStreamQuirks.clearForTest()
+        try {
+            val engines = FakeEngines()
+            val host = FakeHost(this).apply { budgetSecs = 10; source = preferHls }
+            val c = controller(engines, host)
+            c.tune(channel(42))
+            runCurrent()
+            assertEquals("exo:${hls(channel(42))}", engines.log.last())
+            val later = CompletableDeferred<String>().also { engines.exoLaterFailure = it }
+            engines.exoWatch!!.complete(null)
+            advanceTimeBy(60_000)
+            engines.exoFailed = true
+            later.complete("ExoPlayer gave up mid-stream: picture frozen")
+            advanceTimeBy(OwnTVPlayer.SURFACE_HANDOFF_MS + 1)
+            assertTrue(engines.log.any { it.startsWith("mpv:") })
+            assertFalse("ExoPlayer's TS rung must not come first", engines.log.contains("exo:${channel(42).streamUrl}"))
+            assertFalse(LiveStreamQuirks.lacksHlsVariant(channel(42).streamUrl))
+        } finally {
+            LiveStreamQuirks.clearForTest()
+        }
+    }
+
+    @Test
+    fun `an ExoPlayer failure before its first frame still walks the format ladder`() = runTest {
+        LiveStreamQuirks.clearForTest()
+        try {
+            val engines = FakeEngines()
+            val host = FakeHost(this).apply { source = preferHls }
+            val c = controller(engines, host)
+            c.tune(channel(43))
+            runCurrent()
+            engines.exoFailed = true
+            engines.exoWatch!!.complete("ExoPlayer error before first frame")
+            advanceTimeBy(1_000)
+            // Never opened: the same engine's TS rung is next, as it always was.
+            assertEquals("exo:${channel(43).streamUrl}", engines.log.last())
+        } finally {
+            LiveStreamQuirks.clearForTest()
+        }
     }
 
     @Test

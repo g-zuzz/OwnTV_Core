@@ -175,6 +175,9 @@ class LiveTuneController(
     /** This tune has already offered a channel mpv lost after playing to ExoPlayer (see [watchMpv]). */
     private var mpvHandedBack = false
 
+    /** ExoPlayer has shown a picture since it last took the channel (see [watchExo] and [advance]). */
+    private var exoOpened = false
+
     private var tuneJob: Job? = null
     private var previewJob: Job? = null
     private var exoResolveJob: Job? = null
@@ -813,6 +816,7 @@ class LiveTuneController(
 
     private fun watchExo(channel: ChannelEntity, source: SourceEntity?, token: Int) {
         exoWatchJob?.cancel()
+        exoOpened = false
         exoWatchJob = scope.launch {
             engines.watchExo(
                 channelName = channel.name,
@@ -821,7 +825,10 @@ class LiveTuneController(
                 stillOurs = { isStillExo(token) },
                 // Into the ladder rather than straight to mpv: the ladder decides what "next" means.
                 handOver = { reason -> advance(channel, source, reason, token) },
-                onOpened = ::standDownAlarm,
+                onOpened = {
+                    exoOpened = true
+                    standDownAlarm()
+                },
                 // A provider back-off is a wait OwnTV agreed to; it is not charged to the budget.
                 postponeDeadline = { ladder.postponeDeadline(it) },
                 log = ::engineLog,
@@ -873,6 +880,7 @@ class LiveTuneController(
     ) {
         forceTsFor = null
         mpvHandedBack = false
+        exoOpened = false
         val secs = SourceOverrides.liveTuneTimeoutSecsOf(source) ?: host.globalBudgetSecs()
         armedBudgetMs = if (secs <= 0) LiveLadder.NO_BUDGET else secs * 1000L
         ladder.arm(channel.streamUrl, preference, budgetMs = armedBudgetMs, nowMs = startedAtMs) {
@@ -933,14 +941,19 @@ class LiveTuneController(
         val reason = handOver.text
         if (!isCurrent(token) || !ladder.owns(channel.streamUrl)) return // a newer tune owns the ladder now
         val nowMs = host.nowMs()
-        // ExoPlayer played this channel, then found its content unplayable (not a connection problem).
-        // The opening budget is long spent by then, which would refuse mpv, the engine most likely to
-        // play it: give this handover a fresh one.
-        if (_liveOnExo.value && engines.exoContentBroken) ladder.restartDeadline(nowMs, armedBudgetMs)
+        // ExoPlayer showed this channel a picture, then gave up on it for good: content it cannot play, a
+        // picture that froze again on a fresh decoder, frames dropped faster than shown, a re-buffer flap.
+        // Each is a verdict on ExoPlayer, not on the connection — a stall it is still reconnecting stays
+        // with its own reconnects below. "Give up after" bounds the wait for a first picture and this tune
+        // had one, so the other engine gets a fresh budget, as mpv's own hand-back does ([watchMpv]), and
+        // goes first: the stream played, so its format is not what failed.
+        val exoGaveUpAfterPlaying = _liveOnExo.value &&
+            (engines.exoContentBroken || (exoOpened && engines.exoFailed && !engines.exoStillReconnecting))
+        if (exoGaveUpAfterPlaying) ladder.restartDeadline(nowMs, armedBudgetMs)
         val outOfTime = ladder.expired(nowMs)
         // A panel refusing the *request* (a busy 458, a 403, a rate limit) says nothing about the format,
         // so nothing may be learned from it.
-        val next = ladder.advance(failureWasAboutFormat = aboutFormat, nowMs = nowMs) ?: run {
+        val next = ladder.advance(failureWasAboutFormat = aboutFormat && !exoGaveUpAfterPlaying, nowMs = nowMs) ?: run {
             val detail = if (outOfTime) "$reason — gave up after ${armedBudgetMs / 1000}s" else reason
             // Nowhere to go, but ExoPlayer is still reconnecting a channel that played. Abandoning here
             // sets its gaveUp flag, which stops those reconnects: measured on an upstream outage of ~50s

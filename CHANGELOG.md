@@ -41,6 +41,7 @@
 - **🔐 Pause and rewind works on AES-128 encrypted HLS channels**
 - **📺 Continue chip and "Last channel" no longer show a channel from a deleted playlist**
 - **📺 Live TV keeps playing on ExoPlayer after a stream splice drops a burst of frames**
+- **🔀 Live TV: a channel that played goes to mpv when ExoPlayer gives up on it, instead of the error screen**
 
 ## core-1.0.72 — 2026-11-22
 
