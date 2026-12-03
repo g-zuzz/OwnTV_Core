@@ -287,7 +287,8 @@ class TvHomeRepository(
         val episodes = launcherPlanner.orderedEpisodes(show.id)
         val currentIndex = episodes.indexOfFirst { it.id == episode.id }
         val isComplete = launcherPlanner.isCompleted(positionMs, durationMs)
-        val currentGroupId = launcherPlanner.episodeStableKeyHash(show, episode)
+        // One card per show, whichever episode the progress is for — see seriesStableKey.
+        val currentGroupId = launcherPlanner.seriesStableKeyHash(show)
         val existingCurrent = tvProviderProgramDao.find(profileId, TvProviderSurface.WATCH_NEXT, MediaType.EPISODE, currentGroupId)
         if (!launcherPlanner.isCategoryVisibleToProfile(profileId, show.categoryId)) {
             deleteExisting(profileId, existingCurrent, MediaType.EPISODE, currentGroupId)
@@ -342,7 +343,7 @@ class TvHomeRepository(
             "syncEpisode publish profile=$profileId episodeId=$episodeId targetId=${target.id} watchNextType=$watchNextType " +
                 "row=${row.describe()}",
         )
-        upsertWatchNext(show, target, row, watchNextType, launcherPlanner.episodeStableKey(show, episode))
+        upsertWatchNext(show, target, row, watchNextType, launcherPlanner.seriesStableKey(show))
     }
 
     private suspend fun upsertWatchNext(movie: MovieEntity, row: TvProviderProgramEntity) {
