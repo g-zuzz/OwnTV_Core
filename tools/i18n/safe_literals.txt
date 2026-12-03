@@ -2260,6 +2260,7 @@
 1	file-path	core/src/main/java/tv/own/owntv/core/live/ConnectionProbe.kt	.m3u8
 1	log	core/src/main/java/tv/own/owntv/core/live/ConnectionProbe.kt	ConnectionProbe
 1	log	core/src/main/java/tv/own/owntv/core/live/ConnectionProbe.kt	budget spent after ${held.count { it.isFlowing }} stream(s)
+1	log	core/src/main/java/tv/own/owntv/core/live/ConnectionProbe.kt	only ${held.size} earlier stream(s) left for stream ${open.slot}
 1	log	core/src/main/java/tv/own/owntv/core/live/ConnectionProbe.kt	out of channels at stream ${open.slot}
 1	log	core/src/main/java/tv/own/owntv/core/live/ConnectionProbe.kt	stream ${open.slot} attempt ${open.attempt} -> $outcome
 1	log	core/src/main/java/tv/own/owntv/core/live/ConnectionProbe.kt	stream ended: ${it.message}

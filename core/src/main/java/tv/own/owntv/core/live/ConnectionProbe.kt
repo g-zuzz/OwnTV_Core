@@ -84,6 +84,12 @@ class ConnectionProbe(private val http: HttpClient) {
                 val step = run.next()
                 if (step is ProbeStep.Finished) return step.result
                 val open = step as ProbeStep.OpenStream
+                if (held.size < open.slot - 1) {
+                    // The provider dropped more earlier streams than a newcomer could stand in for, so
+                    // this slot can no longer be tried beside slot - 1 others. What flowed together stands.
+                    Log.i(TAG, "only ${held.size} earlier stream(s) left for stream ${open.slot}")
+                    return confirmed(open.slot - 1)
+                }
                 if (System.currentTimeMillis() >= deadline) {
                     Log.i(TAG, "budget spent after ${held.count { it.isFlowing }} stream(s)")
                     return confirmed(held.count { it.isFlowing })
@@ -102,11 +108,15 @@ class ConnectionProbe(private val http: HttpClient) {
                 if (outcome == StreamOutcome.FLOWING) {
                     held += stream
                 } else {
-                    stream.stop()
                     // An earlier stream the provider killed is gone whatever we do; drop it so the
                     // next round counts only what is genuinely still running.
                     held.filterNot { it.isFlowing }.forEach { it.stop() }
                     held.removeAll { !it.isFlowing }
+                    // The retry must run beside as many streams as this attempt did. A newcomer that is
+                    // still flowing takes the place of the one dropped for it: without that, a provider
+                    // that drops the oldest connection would pass each slot on its second attempt, which
+                    // then opens beside one stream fewer.
+                    if (stream.isFlowing && held.size < open.slot - 1) held += stream else stream.stop()
                 }
                 run.record(outcome)
             }
@@ -126,12 +136,15 @@ class ConnectionProbe(private val http: HttpClient) {
      */
     private suspend fun watch(newcomer: HeldStream, earlier: List<HeldStream>): StreamOutcome {
         val startedBy = System.currentTimeMillis() + START_TIMEOUT_MS
+        // An earlier stream dying here still waits for the newcomer to start or fail, so the caller
+        // knows whether the newcomer can take its place for the next attempt.
+        var earlierDied = false
         while (System.currentTimeMillis() < startedBy) {
-            if (earlier.any { !it.isFlowing }) return StreamOutcome.EARLIER_STREAM_DIED
-            if (newcomer.isFlowing) break
-            if (newcomer.isFinished) return StreamOutcome.NEVER_STARTED
+            if (earlier.any { !it.isFlowing }) earlierDied = true
+            if (newcomer.isFlowing || newcomer.isFinished) break
             delay(POLL_MS)
         }
+        if (earlierDied) return StreamOutcome.EARLIER_STREAM_DIED
         if (!newcomer.isFlowing) return StreamOutcome.NEVER_STARTED
         // It started. Now hold everything together long enough for a provider that refuses by
         // dropping the oldest connection — measured at about seven seconds on a real portal.
