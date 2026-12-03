@@ -30,24 +30,42 @@ import kotlinx.coroutines.flow.first
  *
  * Also deliberately not persisted, for the same reason the claim register is not: a session left
  * behind by a crash would hold a drain off forever.
+ *
+ * Sessions are counted per playlist, because more than one owner can hold the same one: on a phone
+ * the live tuner and the film tuner each open and close their own, and a film handing over to a live
+ * channel on the same playlist opens the live session before the film's is closed. A plain set lost
+ * the playlist at that close, while the channel was still playing.
  */
 class WatchSession {
+
+    /** Open sessions per playlist; a playlist is watched while its count is above zero. */
+    private val holds = HashMap<Long, Int>()
 
     private val _watching = MutableStateFlow<Set<Long>>(emptySet())
 
     /** The playlists currently on screen. A set, because Multiview can show several at once. */
     val watching: StateFlow<Set<Long>> = _watching.asStateFlow()
 
-    /** The user started watching something from [sourceId]. Safe to call twice. */
+    /** The user started watching something from [sourceId]. Each open is ended by its own [close]. */
     fun open(sourceId: Long) {
         if (sourceId < 0) return
-        _watching.value = _watching.value + sourceId
+        synchronized(holds) {
+            holds[sourceId] = (holds[sourceId] ?: 0) + 1
+            _watching.value = holds.keys.toSet()
+        }
         Log.i(TAG, "watch open sourceId=$sourceId watching=${_watching.value}")
     }
 
-    /** Playback of [sourceId] stopped. Safe to call for a session that was never opened. */
+    /**
+     * One session on [sourceId] ended; the playlist stays watched while another is still open. Safe to
+     * call for a session that was never opened.
+     */
     fun close(sourceId: Long) {
-        _watching.value = _watching.value - sourceId
+        synchronized(holds) {
+            val left = (holds[sourceId] ?: 0) - 1
+            if (left > 0) holds[sourceId] = left else holds.remove(sourceId)
+            _watching.value = holds.keys.toSet()
+        }
         Log.i(TAG, "watch close sourceId=$sourceId watching=${_watching.value}")
     }
 
@@ -56,7 +74,10 @@ class WatchSession {
      * which source it held. Cheaper and safer than leaking a session.
      */
     fun closeAll() {
-        _watching.value = emptySet()
+        synchronized(holds) {
+            holds.clear()
+            _watching.value = emptySet()
+        }
     }
 
     fun isWatching(sourceId: Long): Boolean = sourceId in _watching.value
