@@ -348,6 +348,10 @@ class EpgRepository(
         val preloadStartedAt = SystemClock.elapsedRealtime()
         hashTracker.preload(db)
         Log.d("EpgRepository", "EPG hash preload sourceId=$storeId ms=${SystemClock.elapsedRealtime() - preloadStartedAt}")
+        // The newest row id before this run writes anything. Channels past the tracker's cap are written
+        // through, and every row written gets a new, higher id (AUTOINCREMENT, REPLACE re-inserts), so
+        // their rows at or below this id are the ones the feed no longer sends — see pruneRemovedProgrammes.
+        val idCeiling = if (freshSource) 0L else epgDao.newestProgrammeId() ?: 0L
         var processedCount = 0
         var writtenCount = 0
         var inserted = 0
@@ -530,7 +534,7 @@ class EpgRepository(
         // retention. Splitting the wall clock here is what makes parseMs and pruneMs mean something.
         val parsedAt = SystemClock.elapsedRealtime()
         if (parseCompleted) {
-            removedProgrammes = pruneRemovedProgrammes(storeId, hashTracker)
+            removedProgrammes = pruneRemovedProgrammes(storeId, hashTracker, idCeiling)
             removedChannels = pruneRemovedChannels(storeId, channels.keys)
         }
         val pruneStartedAt = SystemClock.elapsedRealtime()
@@ -719,12 +723,29 @@ class EpgRepository(
         }
     }
 
-    private suspend fun pruneRemovedProgrammes(sourceId: Long, tracker: ProgrammeHashTracker): Int {
+    /**
+     * Drops the stored programmes of every channel the feed reached that it no longer sends: by id for
+     * the channels the tracker holds, and for the channels past its cap (written through, so nothing
+     * recorded what they held) every row this run did not write — those at or below [idCeiling].
+     * Without the second half a programme the feed moved to a new start time stayed on those channels
+     * beside its replacement until it ended.
+     */
+    private suspend fun pruneRemovedProgrammes(sourceId: Long, tracker: ProgrammeHashTracker, idCeiling: Long): Int {
         val startedAt = SystemClock.elapsedRealtime()
         val staleIds = tracker.staleTrackedIds()
         staleIds.chunked(QUERY_CHUNK).forEach { epgDao.deleteProgrammesByIds(it) }
-        Log.d("EpgRepository", "EPG programme prune sourceId=$sourceId stale=${staleIds.size} overflowed=${tracker.overflowed} ms=${SystemClock.elapsedRealtime() - startedAt}")
-        return staleIds.size
+        var staleUntracked = 0
+        if (idCeiling > 0) {
+            tracker.untrackedChannels.toList().chunked(QUERY_CHUNK).forEach {
+                staleUntracked += epgDao.deleteProgrammesForChannelsUpTo(sourceId, it, idCeiling)
+            }
+        }
+        Log.d(
+            "EpgRepository",
+            "EPG programme prune sourceId=$sourceId stale=${staleIds.size} staleUntracked=$staleUntracked " +
+                "overflowed=${tracker.overflowed} ms=${SystemClock.elapsedRealtime() - startedAt}",
+        )
+        return staleIds.size + staleUntracked
     }
 
     private suspend fun pruneRemovedChannels(sourceId: Long, seenChannelIds: Set<String>): Int {
@@ -1061,7 +1082,10 @@ private class ProgrammeHashTracker(
     }
 
     private val byChannel = HashMap<String, ChannelState>()
-    private val untrackedChannels = HashSet<String>()
+    private val untracked = HashSet<String>()
+
+    /** Channels the feed reached after the cap: written through, so [staleTrackedIds] cannot see them. */
+    val untrackedChannels: Set<String> get() = untracked
     private var entries = 0
     var overflowed = false
         private set
@@ -1113,10 +1137,10 @@ private class ProgrammeHashTracker(
     }
 
     suspend fun observe(channel: String, startMs: Long, hash: Int): ProgrammeDecision {
-        if (channel in untrackedChannels) return ProgrammeDecision.WriteThrough
+        if (channel in untracked) return ProgrammeDecision.WriteThrough
         val state = byChannel[channel] ?: run {
             if (entries >= maxEntries) {
-                untrackedChannels.add(channel)
+                untracked.add(channel)
                 if (!overflowed) {
                     overflowed = true
                     Log.w("EpgRepository", "EPG hash tracker cap ($maxEntries) reached for sourceId=$sourceId — further channels sync write-through")

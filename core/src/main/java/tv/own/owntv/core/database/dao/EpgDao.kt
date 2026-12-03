@@ -37,6 +37,13 @@ interface EpgDao {
     @Query("DELETE FROM epg_programmes WHERE sourceId = :sourceId AND epgChannelId IN (:epgChannelIds)")
     suspend fun deleteProgrammesForChannels(sourceId: Long, epgChannelIds: List<String>)
 
+    /**
+     * These channels' rows with an id of at most [maxId] — for a sync, the rows it did not write
+     * (every row written gets a new, higher id). Returns how many went.
+     */
+    @Query("DELETE FROM epg_programmes WHERE sourceId = :sourceId AND epgChannelId IN (:epgChannelIds) AND id <= :maxId")
+    suspend fun deleteProgrammesForChannelsUpTo(sourceId: Long, epgChannelIds: List<String>, maxId: Long): Int
+
     /** Drop programmes that have already finished, to bound storage. */
     @Query("DELETE FROM epg_programmes WHERE stopMs < :before")
     suspend fun prune(before: Long)
