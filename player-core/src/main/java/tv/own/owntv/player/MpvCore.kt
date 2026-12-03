@@ -56,5 +56,18 @@ internal class LibMpvCore private constructor(private val lib: MPVLib) : MpvCore
     companion object {
         /** A new core, or null when the library could not create one (as [MPVLib.create]). */
         fun create(context: Context): MpvCore? = MPVLib.create(context)?.let { LibMpvCore(it) }
+
+        /**
+         * Load the engine's native libraries (libmpv and FFmpeg, about 20 MB) on the calling thread.
+         * [MPVLib] loads them when the class is first initialised, which is otherwise the first
+         * [create], on the main thread during the first playback. Safe to call more than once; a
+         * library that cannot load still fails [create], as it did before.
+         */
+        fun preloadLibraries() {
+            runCatching { Class.forName(MPVLib::class.java.name, true, MPVLib::class.java.classLoader) }
+                .onFailure { android.util.Log.w(TAG, "native libraries not preloaded: $it") }
+        }
+
+        private const val TAG = "LibMpvCore"
     }
 }
