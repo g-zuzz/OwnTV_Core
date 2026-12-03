@@ -190,15 +190,17 @@ class LiveExoWatchdog(
             }
             handOver(reason)
             // Handed over, but with nowhere to go ExoPlayer kept the channel and is still reconnecting.
-            // Keep watching for one outcome the ladder can still answer: the stream's content turning
-            // out unplayable on ExoPlayer, which mpv may play.
+            // Keep watching for how that ends. A failure is handed over too: the ladder can answer it
+            // now (the other engine, or opening the channel again later), where left alone it was the
+            // engine's own error, on screen until the user changed channel.
             if (!stillOurs() || !engine.stillReconnecting) return
             val settled = engine.state.first { it != LivePreviewEngine.State.LOADING }
             if (!stillOurs()) return
             if (settled == LivePreviewEngine.State.PLAYING) continue
-            if (settled == LivePreviewEngine.State.ERROR && engine.contentBroken) {
+            if (settled == LivePreviewEngine.State.ERROR) {
                 yield() // see the ERROR branch above
-                handOver(HandOver.engineError("ExoPlayer can't play this stream's content", engineDetail()))
+                val what = if (engine.contentBroken) "ExoPlayer can't play this stream's content" else "ExoPlayer gave up mid-stream"
+                handOver(HandOver.engineError(what, engineDetail()))
             }
             return
         }

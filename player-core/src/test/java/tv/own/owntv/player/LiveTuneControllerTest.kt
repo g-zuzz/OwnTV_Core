@@ -45,13 +45,15 @@ class LiveTuneControllerTest {
 
         override fun exoPlay(url: String, muted: Boolean, request: LiveRequest) {
             exoUrl = url
+            exoFailed = false
             log += "exo:$url"
             order += "exo-open"
         }
         override fun exoSetMuted(muted: Boolean) { log += if (muted) "exo-mute" else "exo-unmute" }
-        override fun exoStop() { exoUrl = null }
+        override fun exoStop() { exoUrl = null; exoFailed = false }
         override fun exoReleaseUhdDecoder() {}
-        override fun exoAbandon(reason: String) { log += "exo-abandon" }
+        // As the engine does: the failure is its state until it is stopped or plays something else.
+        override fun exoAbandon(reason: String) { exoFailed = true; log += "exo-abandon" }
 
         override suspend fun watchExo(
             channelName: String,
@@ -185,6 +187,8 @@ class LiveTuneControllerTest {
         advanceTimeBy(1_001)
         assertEquals("exo-abandon", engines.log.last())
         assertEquals(listOf(PlayerFailureReason.LIVE_NO_FALLBACK), host.events)
+        advanceTimeBy(5 * 60_000)
+        assertEquals("a channel that never played keeps its failure", 1, engines.log.count { it.startsWith("exo:") })
     }
 
     @Test
@@ -201,8 +205,10 @@ class LiveTuneControllerTest {
     }
 
     /** A channel plays, its ladder budget runs out, then it stalls for good with nothing left to try. */
-    private fun TestScope.stallAfterPlayingWithNoFallback(engines: FakeEngines) {
-        val host = FakeHost(this).apply { budgetSecs = 10 }
+    private fun TestScope.stallAfterPlayingWithNoFallback(
+        engines: FakeEngines,
+        host: FakeHost = FakeHost(this).apply { budgetSecs = 10 },
+    ): LiveTuneController {
         val c = controller(engines, host)
         c.tune(channel(6))
         runCurrent()
@@ -211,6 +217,7 @@ class LiveTuneControllerTest {
         advanceTimeBy(60_000)
         later.complete("played, then stalled for 18s without recovering")
         advanceTimeBy(OwnTVPlayer.SURFACE_HANDOFF_MS + 1)
+        return c
     }
 
     @Test
@@ -225,6 +232,85 @@ class LiveTuneControllerTest {
         val engines = FakeEngines()
         stallAfterPlayingWithNoFallback(engines)
         assertEquals("exo-abandon", engines.log.last())
+    }
+
+    @Test
+    fun `a channel given up on after it played is opened again after a pause`() = runTest {
+        val engines = FakeEngines()
+        val c = stallAfterPlayingWithNoFallback(engines)
+        assertEquals("exo-abandon", engines.log.last())
+        engines.exoLaterFailure = null
+        val opens = { engines.log.count { it == "exo:${channel(6).streamUrl}" } }
+        advanceTimeBy(8_000)
+        assertEquals(1, opens())
+        advanceTimeBy(2_000) // past the first pause
+        assertEquals("opened afresh, not its failed player unmuted", 2, opens())
+        assertTrue(c.liveOnExo.value)
+    }
+
+    @Test
+    fun `each re-tune that shows no picture waits longer, and a picture that holds starts the pauses over`() = runTest {
+        val engines = FakeEngines()
+        stallAfterPlayingWithNoFallback(engines) // given up at T, with a 10 s budget per tune
+        engines.exoLaterFailure = null
+        val opens = { engines.log.count { it == "exo:${channel(6).streamUrl}" } }
+        advanceTimeBy(10_000) // T + 10.5 s: opened again, and it shows nothing
+        assertEquals(2, opens())
+        advanceTimeBy(29_000) // its budget ends at T + 20 s; the next pause is 20 s
+        assertEquals(2, opens())
+        advanceTimeBy(1_000)
+        assertEquals(3, opens())
+        // This one plays for two minutes before it is given up on: the pause is back to the first one.
+        val later = CompletableDeferred<String>().also { engines.exoLaterFailure = it }
+        engines.exoWatch!!.complete(null)
+        advanceTimeBy(2 * 60_000)
+        later.complete("played, then stalled for 18s without recovering")
+        runCurrent()
+        engines.exoLaterFailure = null
+        advanceTimeBy(9_000)
+        assertEquals(3, opens())
+        advanceTimeBy(1_001)
+        assertEquals(4, opens())
+    }
+
+    @Test
+    fun `another channel picked during the pause is not left for the one given up on`() = runTest {
+        val engines = FakeEngines()
+        val c = stallAfterPlayingWithNoFallback(engines)
+        engines.exoLaterFailure = null
+        c.tune(channel(7)) // never opens: given up on at its budget, and never played, so not re-tuned
+        advanceTimeBy(5 * 60_000)
+        assertEquals(1, engines.log.count { it == "exo:${channel(6).streamUrl}" })
+        assertEquals(1, engines.log.count { it == "exo:${channel(7).streamUrl}" })
+    }
+
+    @Test
+    fun `a pick still on its way to the engine when the pause ends is not cancelled by the re-tune`() = runTest {
+        val engines = FakeEngines()
+        val host = FakeHost(this).apply { budgetSecs = 10 }
+        val c = stallAfterPlayingWithNoFallback(engines, host) // given up at T; the re-tune is due at T + 10 s
+        engines.exoLaterFailure = null
+        advanceTimeBy(9_000) // T + 9.5 s
+        host.sourceDelayMs = 1_000 // the pick is still reading its playlist when the pause ends
+        c.tune(channel(7))
+        advanceTimeBy(2_000)
+        assertEquals("the channel given up on is not opened over the pick", 1, engines.log.count { it == "exo:${channel(6).streamUrl}" })
+        assertEquals(1, engines.log.count { it == "exo:${channel(7).streamUrl}" })
+        advanceTimeBy(5 * 60_000)
+        assertEquals(1, engines.log.count { it == "exo:${channel(6).streamUrl}" })
+    }
+
+    @Test
+    fun `a channel opened again after leaving it, and showing nothing this time, keeps its failure`() = runTest {
+        val engines = FakeEngines()
+        val c = stallAfterPlayingWithNoFallback(engines)
+        engines.exoLaterFailure = null
+        c.detach() // back to the channel list; the pane does not keep it
+        c.stopExo()
+        c.tune(channel(6)) // picked again: no picture within its budget
+        advanceTimeBy(5 * 60_000)
+        assertEquals("exo-abandon", engines.log.last())
+        assertEquals(2, engines.log.count { it == "exo:${channel(6).streamUrl}" })
     }
 
     @Test
@@ -577,7 +663,7 @@ class LiveTuneControllerTest {
     }
 
     @Test
-    fun `mpv losing a channel the user put on mpv only stays on its error`() = runTest {
+    fun `mpv losing a channel the user put on mpv only stays on its error, then opens it again on mpv`() = runTest {
         val engines = FakeEngines()
         val host = FakeHost(this).apply { preference = EnginePreference.MPV_ONLY }
         val c = controller(engines, host)
@@ -587,6 +673,9 @@ class LiveTuneControllerTest {
         runCurrent()
         engines.mpvLaterFailure!!.complete("LostConnection")
         advanceTimeBy(5_000)
+        assertEquals(1, engines.log.count { it.startsWith("mpv:") })
+        advanceTimeBy(LiveTuneController.RETUNE_FIRST_PAUSE_MS)
+        assertEquals(2, engines.log.count { it.startsWith("mpv:") })
         assertFalse(engines.log.any { it.startsWith("exo:") })
         assertTrue(host.events.isEmpty())
     }

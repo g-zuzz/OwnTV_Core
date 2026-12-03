@@ -178,6 +178,15 @@ class LiveTuneController(
     /** ExoPlayer has shown a picture since it last took the channel (see [watchExo] and [advance]). */
     private var exoOpened = false
 
+    /** The channel on screen has shown a picture since the user picked it; null when not (see [retuneLater]). */
+    private var playedChannelId: Long? = null
+
+    /** When it last showed one, on [Host.nowMs]; cleared by each re-tune decision, which reads it. */
+    private var openedAtMs: Long? = null
+
+    /** The pause before the next automatic re-tune; it doubles while re-tunes bring no lasting picture back. */
+    private var retunePauseMs = RETUNE_FIRST_PAUSE_MS
+
     private var tuneJob: Job? = null
     private var previewJob: Job? = null
     private var exoResolveJob: Job? = null
@@ -186,6 +195,7 @@ class LiveTuneController(
     private var mpvHandoffJob: Job? = null
     private var exoHandoffJob: Job? = null
     private var deadlineJob: Job? = null
+    private var retuneJob: Job? = null
 
     // --- Entry points -----------------------------------------------------------------------------
 
@@ -214,6 +224,13 @@ class LiveTuneController(
         cancelLadderJobs()
         val token = ++tuneToken
         current = channel
+        // Another channel, or this one picked again after leaving it: whether it played before, and how
+        // often it was re-tuned, says nothing here.
+        if (playedChannelId != channel.id) {
+            playedChannelId = null
+            openedAtMs = null
+            retunePauseMs = RETUNE_FIRST_PAUSE_MS
+        }
         if (hidden) {
             // A tune asked for behind the launcher (a delayed zap landing): it would play there. The
             // return tunes it.
@@ -381,6 +398,7 @@ class LiveTuneController(
         cancelLadderJobs()
         tuneToken++
         current = null
+        playedChannelId = null // opening it again is a new pick (see [retuneLater])
         _liveOnExo.value = false
     }
 
@@ -414,6 +432,7 @@ class LiveTuneController(
         cancelLadderJobs()
         tuneToken++
         current = null
+        playedChannelId = null // back to live is a new pick (see [retuneLater])
         _liveOnExo.value = false
         stopExo()
     }
@@ -827,6 +846,7 @@ class LiveTuneController(
                 handOver = { reason -> advance(channel, source, reason, token) },
                 onOpened = {
                     exoOpened = true
+                    noteOpened(channel)
                     standDownAlarm()
                 },
                 // A provider back-off is a wait OwnTV agreed to; it is not charged to the budget.
@@ -853,13 +873,20 @@ class LiveTuneController(
                 outcome == null -> HandOver("mpv never opened it (${MPV_OPEN_TIMEOUT_MS / 1000}s, no picture and no error)")
                 outcome.opened -> {
                     engineLog("'${channel.name}' opened on mpv")
+                    noteOpened(channel)
                     standDownAlarm()
                     val failure = engines.awaitMpvFailure()
-                    if (!isStillMpv(token) || mpvHandedBack || !ladder.hasUntried(onMpv = false)) return@launch
+                    if (!isStillMpv(token)) return@launch
+                    val why = "mpv lost it after playing: $failure"
+                    if (mpvHandedBack || !ladder.hasUntried(onMpv = false)) {
+                        // Nothing to offer it to: mpv's own error stays up until the channel is opened again.
+                        retuneLater(channel, token, why)
+                        return@launch
+                    }
                     mpvHandedBack = true
                     ladder.restartDeadline(host.nowMs(), armedBudgetMs)
                     // Not about the format: the stream played, so the other engine goes first.
-                    advance(channel, source, HandOver("mpv lost it after playing: $failure"), token, aboutFormat = false)
+                    advance(channel, source, HandOver(why), token, aboutFormat = false)
                     return@launch
                 }
                 else -> HandOver.engineError("mpv couldn't play it", outcome.error)
@@ -916,7 +943,7 @@ class LiveTuneController(
             mpvOutcomeJob?.cancel()
             mpvHandoffJob?.cancel()
             exoHandoffJob?.cancel()
-            abandon(channel, detail)
+            abandon(channel, detail, token)
         }
     }
 
@@ -958,15 +985,15 @@ class LiveTuneController(
             // Nowhere to go, but ExoPlayer is still reconnecting a channel that played. Abandoning here
             // sets its gaveUp flag, which stops those reconnects: measured on an upstream outage of ~50s
             // with the link still up (so no "network restored" to resume on), the next connect failure
-            // left a black screen until the user pressed Retry. The engine reports "Lost connection"
-            // itself once its own ladder is spent.
+            // left a black screen until the user pressed Retry. Once its own ladder is spent, its
+            // watchdog hands that failure back here, and the channel is opened again later ([retuneLater]).
             if (_liveOnExo.value && engines.exoStillReconnecting) {
                 engineLog("'${channel.name}' — no fallback left ($detail); leaving ExoPlayer's own reconnects running")
                 return
             }
             engineLog("'${channel.name}' — no fallback left ($detail)")
             host.recordLadderEvent(_liveOnExo.value, PlayerFailureReason.LIVE_NO_FALLBACK, "'${channel.name}': $detail")
-            abandon(channel, detail)
+            abandon(channel, detail, token)
             return
         }
         val label = ladder.label(next)
@@ -991,9 +1018,49 @@ class LiveTuneController(
 
     /** Put the failure on screen: a stream that delivers no segment produces no frame AND no error, so
      *  the honest answer is written by whoever decided to stop trying — on the engine the HUD reads. */
-    private fun abandon(channel: ChannelEntity, detail: String) {
+    private fun abandon(channel: ChannelEntity, detail: String, token: Int) {
         val reason = "'${channel.name}': $detail"
         if (_liveOnExo.value) engines.exoAbandon(reason) else engines.mpvAbandon(reason)
+        retuneLater(channel, token, detail)
+    }
+
+    /** [channel] shows a picture: a later give-up on it opens it again ([retuneLater]). */
+    private fun noteOpened(channel: ChannelEntity) {
+        playedChannelId = channel.id
+        openedAtMs = host.nowMs()
+    }
+
+    /**
+     * Open [channel] again after a pause, when this tune gave up on it and it has shown a picture since the
+     * user picked it. "Give up after" bounds the wait for a first picture and each engine's reconnects are
+     * finite, so a channel that dropped later (an upstream outage, a feed slowed to a trickle) used to stay
+     * on its error until the user changed channel, for hours on a set left playing. A channel that never
+     * played keeps its failure, as before.
+     *
+     * The pause doubles from [RETUNE_FIRST_PAUSE_MS] up to [RETUNE_MAX_PAUSE_MS] while re-tunes bring no
+     * lasting picture back, and starts over once one has held for [RETUNE_HEALTHY_MS]. Whatever replaces
+     * this tune (another channel, the engine button, leaving full screen, the app hidden) cancels it.
+     */
+    private fun retuneLater(channel: ChannelEntity, token: Int, why: String) {
+        if (playedChannelId != channel.id || !isCurrent(token)) return
+        val nowMs = host.nowMs()
+        if (openedAtMs?.let { nowMs - it >= RETUNE_HEALTHY_MS } == true) retunePauseMs = RETUNE_FIRST_PAUSE_MS
+        openedAtMs = null
+        val pauseMs = retunePauseMs
+        retunePauseMs = (pauseMs * 2).coerceAtMost(RETUNE_MAX_PAUSE_MS)
+        engineLog("'${channel.name}' — opening it again in ${pauseMs / 1000}s ($why)")
+        val tuneAtGiveUp = tuneJob
+        retuneJob?.cancel()
+        retuneJob = scope.launch {
+            delay(pauseMs)
+            if (!isCurrent(token)) return@launch
+            // A newer [launch] (a pick still checking its channel, a catch-up) has not reached its token yet:
+            // [tune] would cancel it, and the user's choice would lose to this channel.
+            if (tuneJob !== tuneAtGiveUp && tuneJob?.isActive == true) return@launch
+            // A failed ExoPlayer still holds the address, and [startOnExo] would only unmute its error.
+            if (engines.exoFailed) stopExo()
+            tune(channel)
+        }
     }
 
     private fun cancelLadderJobs() {
@@ -1003,6 +1070,7 @@ class LiveTuneController(
         mpvHandoffJob?.cancel()
         exoHandoffJob?.cancel()
         deadlineJob?.cancel()
+        retuneJob?.cancel()
     }
 
     // --- Small helpers ----------------------------------------------------------------------------
@@ -1179,6 +1247,19 @@ class LiveTuneController(
          * does. This bound is the one that acts when the budget is off or set above 35 s.
          */
         const val MPV_OPEN_TIMEOUT_MS = 35_000L
+
+        /**
+         * The first pause before a channel that gave up after playing is opened again ([retuneLater]):
+         * time for the provider to let the dropped session go, short enough that a brief outage costs
+         * seconds rather than a trip back to the channel list.
+         */
+        const val RETUNE_FIRST_PAUSE_MS = 10_000L
+
+        /** The longest pause between re-tunes: a provider that is down is asked about once a minute. */
+        const val RETUNE_MAX_PAUSE_MS = 60_000L
+
+        /** A picture that holds this long is a recovery, and the next give-up starts the pauses over. */
+        const val RETUNE_HEALTHY_MS = 60_000L
 
         /** How long a new saved copy gets to receive its first bytes before the channel plays directly. */
         const val TIMESHIFT_FIRST_PIECE_MS = 12_000L
