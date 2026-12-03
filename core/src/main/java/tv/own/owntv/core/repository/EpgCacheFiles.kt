@@ -41,6 +41,13 @@ fun isOrphanedEpgTempCache(name: String, lastModified: Long, now: Long, ttlMs: L
     return now - lastModified > ttlMs
 }
 
+/**
+ * Whether a promoted cache is past the TTL, so nothing reads it again ([isUsableEpgCache]) and it is
+ * safe to delete: a live feed's next sync writes a new one, and a removed feed's would otherwise stay.
+ */
+fun isExpiredEpgCache(name: String, lastModified: Long, now: Long, ttlMs: Long): Boolean =
+    epgCacheStoreId(name) != null && now - lastModified > ttlMs
+
 /** The store id encoded in a promoted cache file name, or null if it isn't one. */
 fun epgCacheStoreId(name: String): Long? {
     if (!name.startsWith(EPG_CACHE_PREFIX) || !name.endsWith(EPG_CACHE_SUFFIX)) return null
