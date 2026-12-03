@@ -57,6 +57,15 @@ class AdultCategoryClassifierTest {
     }
 
     @Test
+    fun `a name asked again gets the same answer`() {
+        repeat(2) {
+            assertTrue(AdultCategoryClassifier.isAdult("Adults 18+"))
+            assertFalse(AdultCategoryClassifier.isAdult("HBO MAX (ADULT SWIM)"))
+            assertFalse(AdultCategoryClassifier.isAdult("Family Movies"))
+        }
+    }
+
+    @Test
     fun `normal profile does not system-hide adult categories`() {
         val adult = category(1, "Adults 18+")
         assertTrue(AdultCategoryClassifier.hiddenCategoryIds(listOf(adult), emptySet(), false).isEmpty())
