@@ -1,5 +1,6 @@
 package tv.own.owntv.core.live
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import tv.own.owntv.core.CorePerf
@@ -130,7 +131,8 @@ class LiveEpgReader(
             }
 
             // 2) Provider short-EPG API fallback (Xtream get_short_epg / Stalker get_short_epg).
-            val entries = providerEntries(ch, shift) ?: return@withContext null
+            val guide = providerEntries(ch, shift) ?: return@withContext null
+            val entries = guide.entries
             // A gap in the provider's own guide data around "now" (nothing covers this instant) must leave
             // current null — picking the next entry that simply hasn't ended yet would mislabel an upcoming
             // programme as live. "Next"/"Later" are computed independently below, so a genuine
@@ -140,9 +142,16 @@ class LiveEpgReader(
             // Short-EPG responses sometimes include the just-finished programme — surface it as "Before".
             val previous = entries.filter { it.stopMs <= (current?.startMs ?: now) }.maxByOrNull { it.stopMs }
             val result = EpgNowNext(current, future.firstOrNull(), future.drop(1).take(4), previous = previous)
-            cache[ch.id] = CachedEpg(now, result)
+            // A request that got no answer says nothing about what is on: shown as nothing, asked again.
+            if (!guide.failed) cache[ch.id] = CachedEpg(now, result)
             result
         }
+
+    /**
+     * The provider's short guide for one channel. [failed]: the request got no answer (an error or a
+     * timeout), so the empty [entries] are not the provider saying nothing is on, and are not cached.
+     */
+    private class ProviderGuide(val entries: List<XtEpgEntry>, val failed: Boolean = false)
 
     /**
      * The channel's guide as the **provider** reports it right now, on the user's clock.
@@ -158,23 +167,31 @@ class LiveEpgReader(
      *
      * **It is only ever a few hours.** `get_short_epg` returns about eight entries, so this fills now
      * and the rest of the evening, never a whole scrollable day.
+     *
+     * A caller that moves on (the list stepped past the channel, the row scrolled away) cancels the
+     * request, and that cancellation is passed on rather than turned into an empty, cacheable answer.
      */
-    private suspend fun providerEntries(ch: ChannelEntity, shift: Int): List<XtEpgEntry>? {
+    private suspend fun providerEntries(ch: ChannelEntity, shift: Int): ProviderGuide? {
         val streamId = ch.remoteId ?: return null
         val source = sourceDao.getById(ch.sourceId) ?: return null
-        val raw = when (source.type) {
-            SourceType.XTREAM -> runCatching { xtreamClient.getShortEpg(source, streamId, limit = SHORT_EPG_LIMIT) }
-                .getOrNull().orEmpty()
-            SourceType.STALKER -> runCatching {
-                streamUrlResolver.shortEpg(source, streamId)
+        val raw = try {
+            when (source.type) {
+                SourceType.XTREAM -> xtreamClient.getShortEpg(source, streamId, limit = SHORT_EPG_LIMIT)
+                SourceType.STALKER -> streamUrlResolver.shortEpg(source, streamId)
                     .map { XtEpgEntry(title = it.title, description = it.description, startMs = it.startMs, stopMs = it.stopMs) }
-            }.getOrNull().orEmpty()
-            else -> return null
+                else -> return null
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            return ProviderGuide(emptyList(), failed = true)
         }
         // The provider's own guide needs the same shift as the stored one — same channel, same clock.
-        return if (shift == 0) raw else raw.map {
-            it.copy(startMs = it.startMs + shift * 60_000L, stopMs = it.stopMs + shift * 60_000L)
-        }
+        return ProviderGuide(
+            if (shift == 0) raw else raw.map {
+                it.copy(startMs = it.startMs + shift * 60_000L, stopMs = it.stopMs + shift * 60_000L)
+            },
+        )
     }
 
     /**
@@ -191,7 +208,8 @@ class LiveEpgReader(
      * stand for all of them.
      *
      * Cached per channel for [CACHE_TTL_MS], so a row scrolling in and out of view, and the list's
-     * own periodic refresh, cost one request rather than one per look.
+     * own periodic refresh, cost one request rather than one per look. A request that failed or was
+     * cancelled is not cached.
      */
     suspend fun providerProgrammes(
         channel: ChannelEntity,
@@ -203,7 +221,8 @@ class LiveEpgReader(
         val shift = EpgShift.minutesFor(cust, channel, globalShiftMinutes)
         val key = (cust.epgMatchResolver.epgIdFor(channel) ?: channel.epgChannelId)
             ?.trim()?.lowercase()?.takeIf { it.isNotEmpty() } ?: channel.streamUrl
-        val rows = providerEntries(channel, shift).orEmpty().map {
+        val guide = providerEntries(channel, shift)
+        val rows = guide?.entries.orEmpty().map {
             EpgProgrammeEntity(
                 id = -it.startMs,
                 sourceId = channel.sourceId,
@@ -214,7 +233,8 @@ class LiveEpgReader(
                 description = it.description,
             )
         }.sortedBy { it.startMs }
-        providerRows[channel.id] = CachedRows(now, rows)
+        // Like [nowNext]: a failed request is drawn as an empty row but asked again on the next look.
+        if (guide?.failed != true) providerRows[channel.id] = CachedRows(now, rows)
         rows
     }
 
