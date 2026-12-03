@@ -54,6 +54,7 @@ class EpgRepository(
     private val bulkInsertHelper: BulkInsertHelper,
     private val sourceDao: tv.own.owntv.core.database.dao.SourceDao,
     private val stalkerEpg: tv.own.owntv.core.stalker.StalkerEpgLoader,
+    private val epgSourceStore: tv.own.owntv.core.epg.EpgSourceStore,
 ) {
 
     /** Where a source's downloaded XMLTV is cached, so a later smart-match can top up programmes from it
@@ -69,14 +70,20 @@ class EpgRepository(
     private fun tempCacheFile(storeId: Long) = java.io.File(context.cacheDir, "epg_$storeId$EPG_CACHE_TEMP_SUFFIX")
 
     /**
-     * Drop temp caches abandoned by a killed process. Only files older than the cache TTL are touched:
+     * Drop temp caches abandoned by a killed process, and promoted caches past the TTL that nothing
+     * reads any more (a removed feed's included). Only files older than the cache TTL are touched:
      * a *fresh* `.tmp` may belong to another source syncing right now, and deleting it would silently
      * cost that sync its cache.
      */
     private fun sweepOrphanedTempCaches(now: Long) {
         runCatching {
-            context.cacheDir.listFiles()
-                ?.forEach { if (isOrphanedEpgTempCache(it.name, it.lastModified(), now, CACHE_TTL_MS)) it.delete() }
+            context.cacheDir.listFiles()?.forEach {
+                if (isOrphanedEpgTempCache(it.name, it.lastModified(), now, CACHE_TTL_MS) ||
+                    isExpiredEpgCache(it.name, it.lastModified(), now, CACHE_TTL_MS)
+                ) {
+                    it.delete()
+                }
+            }
         }
     }
 
@@ -799,8 +806,11 @@ class EpgRepository(
         if (files.isEmpty()) return@withContext emptySet() // no fresh cache → the caller falls back to a network re-sync
         Log.d("EpgRepository", "Cached EPG channel filter ids=${keys.size} files=${files.size}")
 
+        // Only the feeds still in the EPG source list: a removed feed's file must never bring its
+        // programmes back under an id that no sync of any feed would prune again.
+        val liveStoreIds = epgSourceStore.getAll().mapTo(HashSet()) { it.id }
         val storeFiles = files.mapNotNull { f ->
-            epgCacheStoreId(f.name)?.let { it to f }
+            epgCacheStoreId(f.name)?.takeIf { it in liveStoreIds }?.let { it to f }
         }
         val storeIds = storeFiles.map { it.first }
         val collected = HashMap<String, MutableList<EpgProgrammeEntity>>()
@@ -995,10 +1005,17 @@ class EpgRepository(
         override fun close() = src.close() // the caller owns [out] (closed by its own use{})
     }
 
-    /** Drop a removed EPG source's stored programmes. */
-    suspend fun clear(storeId: Long) = withContext(Dispatchers.IO) {
+    /**
+     * Drop a removed EPG source's stored programmes and its downloaded feed. The file used to stay:
+     * tens of MB in the cache folder, and for a day a channel match could re-import its programmes.
+     */
+    suspend fun clear(storeId: Long): Unit = withContext(Dispatchers.IO) {
         epgDao.clearSource(storeId)
         epgDao.clearChannelsForSource(storeId)
+        runCatching {
+            cacheFile(storeId).delete()
+            tempCacheFile(storeId).delete()
+        }
     }
 
     companion object {

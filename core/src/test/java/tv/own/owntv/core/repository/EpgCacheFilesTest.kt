@@ -58,6 +58,15 @@ class EpgCacheFilesTest {
     }
 
     @Test
+    fun `promoted caches past the TTL are swept, fresh ones and foreign files are not`() {
+        assertTrue(isExpiredEpgCache("epg_-3.xmltv", now - ttl - 1, now, ttl))
+        assertFalse("still usable", isExpiredEpgCache("epg_-3.xmltv", now - 5_000, now, ttl))
+        assertFalse("a future timestamp is left alone", isExpiredEpgCache("epg_-3.xmltv", now + 60_000, now, ttl))
+        assertFalse("temp files have their own rule", isExpiredEpgCache("epg_-3.xmltv.tmp", 0, now, ttl))
+        assertFalse("not ours", isExpiredEpgCache("other.xmltv", 0, now, ttl))
+    }
+
+    @Test
     fun `store ids parse from promoted names only`() {
         assertEquals(7L, epgCacheStoreId("epg_7.xmltv"))
         assertNull(epgCacheStoreId("epg_7.xmltv.tmp"))
