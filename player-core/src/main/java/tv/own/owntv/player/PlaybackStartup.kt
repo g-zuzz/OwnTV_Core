@@ -2,6 +2,7 @@ package tv.own.owntv.player
 
 import android.content.Context
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import org.koin.core.context.GlobalContext
 import tv.own.owntv.core.CoreBuildInfo
@@ -21,6 +22,10 @@ import tv.own.owntv.core.timeshift.TimeshiftStorage
 object PlaybackStartup {
 
     fun start(context: Context, scope: CoroutineScope, settings: SettingsRepository) {
+        // The mpv engine's native libraries load the first time its class is touched, which was the
+        // first playback's engine setup on the main thread: a stall on the first zap or film after a
+        // start. Loaded here, off the main thread, that playback only pays for the core's own setup.
+        scope.launch(Dispatchers.IO) { LibMpvCore.preloadLibraries() }
         // What earlier runs learned about providers' panels. First, so a tune at launch finds it loading.
         val lessons = tv.own.owntv.core.player.ProviderLessonStore(context)
         LiveStreamQuirks.startPersisting(scope, read = lessons::read, write = lessons::write)
