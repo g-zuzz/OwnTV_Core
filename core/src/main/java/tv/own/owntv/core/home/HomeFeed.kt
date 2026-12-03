@@ -194,7 +194,7 @@ class HomeFeedReader(
             val seriesIdsAsync = async { activeSourceIds(settings, sourceDao, profileId, MediaType.SERIES).toSet() }
             val allIdsAsync = async { sourceDao.sourceIdsForProfile(profileId).toSet() }
             val continuationAsync = async { planner.buildContinuationItems(profileId) }
-            val favouritesAsync = async { channelDao.favoritesListAlpha(profileId).first() }
+            val favouritesAsync = async { channelDao.favoritesListAlphaOnce(profileId) }
 
             val config = configAsync.await()
             val metadataConfig = metadataAsync.await()
@@ -207,7 +207,7 @@ class HomeFeedReader(
             val hidden = hiddenState(profileId, allIdsAsync.await().toList())
             // Trending and the recent-live query are independent of each other too.
             val recentLiveAsync = async {
-                channelDao.recentlyWatchedWithTimestampFiltered(profileId, liveIds.toList(), RECENT_LIVE_ROW_LIMIT).first()
+                channelDao.recentlyWatchedWithTimestampFilteredOnce(profileId, liveIds.toList(), RECENT_LIVE_ROW_LIMIT)
             }
             val trending = buildTrendingItems(
                 movieSourceIds = movieIds,
@@ -310,7 +310,7 @@ class HomeFeedReader(
         suspend fun catIds(type: MediaType, hiddenKeys: Set<String>): Set<Long> {
             if ((hiddenKeys.isEmpty() && !isKidsProfile) || sourceIds.isEmpty()) return emptySet()
             return AdultCategoryClassifier.hiddenCategoryIds(
-                categoryDao.observe(sourceIds, type).first(),
+                categoryDao.categoriesOnce(sourceIds, type),
                 hiddenKeys,
                 isKidsProfile,
             )

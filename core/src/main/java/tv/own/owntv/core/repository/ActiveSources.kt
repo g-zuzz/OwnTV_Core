@@ -92,7 +92,7 @@ suspend fun activeSourceIds(
     profileId: Long,
     section: MediaType? = null,
 ): List<Long> {
-    val all = sourceDao.observeForProfile(profileId).first()
+    val all = sourceDao.forProfileOnce(profileId)
     val defaultId = settings.defaultSourceId.first()
     val filtered = if (defaultId > 0 && all.any { it.id == defaultId }) {
         all.filter { it.id == defaultId }

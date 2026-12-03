@@ -49,7 +49,7 @@ suspend fun planCategoryRestore(
     return CategoryRestorePlan(
         hidden = hidden,
         movedOut = cust.movedFromOrigin.filterValues { it == contextKey }.keys,
-        hasOrder = contextKey in contentOrderDao.observeContextKeys(profileId, type).first() &&
+        hasOrder = contextKey in contentOrderDao.contextKeysOnce(profileId, type) &&
             (!CustomizeKeys.isCustom(contextKey) || combinedOrderDiffers(contentOrderDao, customCategoryDao, profileId, type, contextKey)),
     )
 }

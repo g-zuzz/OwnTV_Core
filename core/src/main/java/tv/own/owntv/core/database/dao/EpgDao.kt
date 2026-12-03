@@ -66,6 +66,15 @@ interface EpgDao {
     @Query("SELECT * FROM epg_programmes WHERE epgChannelId = :epgChannelId AND stopMs > :now ORDER BY startMs ASC LIMIT :limit")
     fun upcoming(epgChannelId: String, now: Long, limit: Int): Flow<List<EpgProgrammeEntity>>
 
+    /**
+     * [upcoming] read once. A Room Flow's `.first()` is not a plain read: subscribing registers an
+     * observer, and the first observer of a table makes Room sync its invalidation triggers on the
+     * single writer connection — so the lookup queued behind every guide or catalogue write batch in
+     * progress. Callers that want the rows once use this; Flows stay for real collectors.
+     */
+    @Query("SELECT * FROM epg_programmes WHERE epgChannelId = :epgChannelId AND stopMs > :now ORDER BY startMs ASC LIMIT :limit")
+    suspend fun upcomingOnce(epgChannelId: String, now: Long, limit: Int): List<EpgProgrammeEntity>
+
     /** Total guide coverage for a channel, in whole days (latest stop − earliest start). Null when there
      *  is no stored guide for the channel. Used for the "EPG · Nd" hint in the Live preview metadata. */
     @Query("SELECT (MAX(stopMs) - MIN(startMs)) / 86400000 FROM epg_programmes WHERE epgChannelId = :epgChannelId")
@@ -213,6 +222,11 @@ interface EpgDao {
     @Query("SELECT COUNT(*) FROM epg_programmes WHERE sourceId IN (:sourceIds)")
     suspend fun countForSources(sourceIds: List<Long>): Int
 
+    /** Whether any programme is stored for these sources: [countForSources] when only "none" matters,
+     *  answered by the first index entry instead of counting every row of a feed. */
+    @Query("SELECT EXISTS(SELECT 1 FROM epg_programmes WHERE sourceId IN (:sourceIds))")
+    suspend fun hasProgrammesForSources(sourceIds: List<Long>): Boolean
+
     /** Current/upcoming programmes for one (normalized) EPG channel id — 0 means the feed has nothing
      *  scheduled from now on, so a freshly-matched channel would show an empty guide row. */
     @Query("SELECT COUNT(*) FROM epg_programmes WHERE epgChannelId = :epgChannelId AND stopMs > :now")
@@ -221,11 +235,6 @@ interface EpgDao {
     /** Which of these (normalized) guide ids have any programme stored. */
     @Query("SELECT DISTINCT epgChannelId FROM epg_programmes WHERE epgChannelId IN (:epgChannelIds)")
     suspend fun epgIdsWithProgrammes(epgChannelIds: List<String>): List<String>
-
-    /** Whether any programme is stored for these sources: [countForSources] when only "none" matters,
-     *  answered by the first index entry instead of counting every row of a feed. */
-    @Query("SELECT EXISTS(SELECT 1 FROM epg_programmes WHERE sourceId IN (:sourceIds))")
-    suspend fun hasProgrammesForSources(sourceIds: List<Long>): Boolean
 
     /** The guide feeds whose channel list names any of these (normalized) guide ids. */
     @Query("SELECT DISTINCT sourceId FROM epg_channels WHERE epgChannelId IN (:epgChannelIds)")

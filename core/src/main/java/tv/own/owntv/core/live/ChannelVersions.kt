@@ -114,7 +114,7 @@ class ChannelVersions(
         if (ids.isEmpty()) return@withContext emptyList()
 
         val isKids = profileDao.getById(sources.profileId)?.isKids == true
-        val categories = categoryDao.observe(ids, MediaType.LIVE).first()
+        val categories = categoryDao.categoriesOnce(ids, MediaType.LIVE)
         val hiddenCats = AdultCategoryClassifier.hiddenCategoryIds(categories, cust.hiddenCategories, isKids)
         val categoryNames = categories.associate { it.id to it.name }
         val playlistNames = sources.sources.associate { it.id to it.name }

@@ -31,6 +31,15 @@ interface CategoryDao {
     )
     fun observe(sourceIds: List<Long>, type: MediaType): Flow<List<CategoryEntity>>
 
+    /** [observe] read once — see [EpgDao.upcomingOnce] for why it is not `.first()`. */
+    @Query(
+        "SELECT categories.* FROM categories " +
+            "JOIN sources ON sources.id = categories.sourceId " +
+            "WHERE categories.sourceId IN (:sourceIds) AND categories.mediaType = :type " +
+            "ORDER BY sources.createdAt ASC, categories.sortOrder ASC, categories.name ASC",
+    )
+    suspend fun categoriesOnce(sourceIds: List<Long>, type: MediaType): List<CategoryEntity>
+
     @Query("SELECT * FROM categories WHERE id = :id")
     suspend fun getById(id: Long): CategoryEntity?
 

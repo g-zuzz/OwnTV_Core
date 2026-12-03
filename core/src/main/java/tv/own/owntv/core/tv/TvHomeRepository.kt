@@ -181,11 +181,11 @@ class TvHomeRepository(
         val now = System.currentTimeMillis()
         if (!force && now - channelRow.lastPublishedAt < RECENT_LIVE_REFRESH_INTERVAL_MS) return
 
-        val liveSourceIds = sourceDao.observeForProfile(profileId).first()
+        val liveSourceIds = sourceDao.forProfileOnce(profileId)
             .filter { it.syncLive }
             .map { it.id }
             .toSet()
-        val recentChannels = channelDao.recentlyWatched(profileId, RECENT_LIVE_MAX_ITEMS * 2).first()
+        val recentChannels = channelDao.recentlyWatchedOnce(profileId, RECENT_LIVE_MAX_ITEMS * 2)
             .filter { it.sourceId in liveSourceIds }
             .filter { !isHidden(customizations, it) }
             .filter { launcherPlanner.isCategoryVisibleToProfile(profileId, it.categoryId) }

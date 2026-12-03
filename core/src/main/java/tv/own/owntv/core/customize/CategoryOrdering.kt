@@ -94,7 +94,7 @@ class CategoryRailEditor(
         sourceIds: List<Long>,
         type: MediaType,
         alphabetical: Boolean,
-    ): List<CustomizedCategory> = categoryDao.observe(sourceIds, type).first().railCategories(
+    ): List<CustomizedCategory> = categoryDao.categoriesOnce(sourceIds, type).railCategories(
         customize.observe(profileId, type).first(),
         kids = profileDao.getById(profileId)?.isKids == true,
         alphabetical = alphabetical,
