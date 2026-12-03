@@ -91,6 +91,9 @@ class GuideCandidates(private val epgDao: EpgDao) {
      *
      * Ranking the whole set and then capping — rather than capping first — is what makes the right
      * answer reachable: the best name match is frequently nowhere near the top of an arbitrary order.
+     *
+     * Ranked on the stored normalized forms the filter already uses, and on Dispatchers.Default whoever
+     * calls it: the dialogs ask from the main thread, once per keystroke.
      */
     suspend fun forPicker(
         channelName: String,
@@ -99,6 +102,15 @@ class GuideCandidates(private val epgDao: EpgDao) {
         resultLimit: Int = PICKER_RESULTS,
     ): List<GuideCandidate> {
         val all = all(limit)
+        return withContext(Dispatchers.Default) { pick(all, channelName, query, resultLimit) }
+    }
+
+    private suspend fun pick(
+        all: List<GuideCandidate>,
+        channelName: String,
+        query: String,
+        resultLimit: Int,
+    ): List<GuideCandidate> {
         // Filtered through the matcher's own normalizer rather than a raw substring — see
         // [EpgMatcher.matchesSearch] for the two things a raw substring could not do.
         val filtered = if (query.isBlank()) {
@@ -109,7 +121,7 @@ class GuideCandidates(private val epgDao: EpgDao) {
         if (filtered.isEmpty()) return emptyList()
         val startedAt = SystemClock.elapsedRealtime()
         return EpgMatcher
-            .rankForPickerParallel(channelName, filtered, { it.displayName }, { it.epgChannelId })
+            .rankNormalizedForPicker(channelName, filtered, { it.normName }, { it.normId })
             .take(resultLimit)
             .also { ranked ->
                 CorePerf.log {
