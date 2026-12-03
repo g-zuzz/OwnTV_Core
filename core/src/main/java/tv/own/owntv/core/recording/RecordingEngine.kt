@@ -5,7 +5,6 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancelAndJoin
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
@@ -99,8 +98,11 @@ class RecordingEngine(
      * Unlike the download drain this does **not** run one at a time: each due row gets its own child
      * job, and the loop then polls so a recording that becomes due while another is still running is
      * picked up without waiting for it.
+     *
+     * On [Dispatchers.IO]: every recording blocks in OkHttp reads for hours, and the worker would
+     * otherwise run them on [Dispatchers.Default], holding one of the few CPU threads per recording.
      */
-    suspend fun drainQueue(onProgress: (RecordingProgress) -> Unit) = coroutineScope {
+    suspend fun drainQueue(onProgress: (RecordingProgress) -> Unit) = withContext(Dispatchers.IO) {
         val report: (RecordingProgress) -> Unit = { activityTracker.progress(it); onProgress(it) }
         // Before anything starts, so it can never race a live recording for the same temp files.
         recoverInterruptedDashRecordings()
@@ -137,7 +139,7 @@ class RecordingEngine(
                 if (row == null || RecordingRules.isOverrunning(clock(), row.stopMs)) job.cancel()
             }
             if (active.isEmpty()) {
-                if (queueDirty) continue else return@coroutineScope
+                if (queueDirty) continue else return@withContext
             }
             delay(POLL_MS)
         }

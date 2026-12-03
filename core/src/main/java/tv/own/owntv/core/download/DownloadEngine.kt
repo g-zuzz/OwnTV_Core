@@ -96,8 +96,11 @@ class DownloadEngine(
      * Run every pending download, oldest first, one at a time, returning when the queue is empty.
      * Each transfer runs as a child job so that cancelling it (pause/delete) does not tear down the
      * drain itself — the next queued item still starts.
+     *
+     * On [Dispatchers.IO]: a transfer spends its life in blocking OkHttp reads, and the worker would
+     * otherwise run it on [Dispatchers.Default], holding one of the few CPU threads for its whole length.
      */
-    suspend fun drainQueue(onProgress: (DownloadProgress) -> Unit) = coroutineScope {
+    suspend fun drainQueue(onProgress: (DownloadProgress) -> Unit) = withContext(Dispatchers.IO) {
         // Every progress report also feeds the shell's status pill, so a transfer is visible in the
         // app and not only in the notification shade.
         val report: (DownloadProgress) -> Unit = { activityTracker.progress(it); onProgress(it) }
@@ -108,7 +111,7 @@ class DownloadEngine(
             if (next == null) {
                 // Something was queued between the read above and now: look again rather than exit,
                 // otherwise the kick that follows it would be dropped by ExistingWorkPolicy.KEEP.
-                if (queueDirty) continue else return@coroutineScope
+                if (queueDirty) continue else return@withContext
             }
             seen += next.id
             // A one-stream playlist that is being watched: starting would cut the picture off. It
