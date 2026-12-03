@@ -504,7 +504,9 @@ class XtreamClient(private val http: HttpClient) {
      */
     suspend fun getShortEpg(s: SourceEntity, streamId: String, limit: Int = 6): List<XtEpgEntry> {
         val out = ArrayList<XtEpgEntry>()
-        http.get(api(s, "get_short_epg", "&stream_id=$streamId&limit=$limit"), s.userAgent) { input ->
+        http.get(
+            api(s, "get_short_epg", "&stream_id=$streamId&limit=$limit"), s.userAgent, retryOnConnectionFailure = true,
+        ) { input ->
             JsonReader(input.reader(Charsets.UTF_8)).use { reader ->
                 reader.isLenient = true
                 if (reader.peek() != JsonToken.BEGIN_OBJECT) { reader.skipValue(); return@use }
@@ -530,7 +532,9 @@ class XtreamClient(private val http: HttpClient) {
      */
     suspend fun getArchiveSchedule(s: SourceEntity, streamId: String): List<XtEpgEntry> {
         val out = ArrayList<XtEpgEntry>()
-        http.get(api(s, "get_simple_data_table", "&stream_id=$streamId"), s.userAgent) { input ->
+        http.get(
+            api(s, "get_simple_data_table", "&stream_id=$streamId"), s.userAgent, retryOnConnectionFailure = true,
+        ) { input ->
             JsonReader(input.reader(Charsets.UTF_8)).use { reader ->
                 reader.isLenient = true
                 if (reader.peek() != JsonToken.BEGIN_OBJECT) { reader.skipValue(); return@use }
@@ -658,7 +662,9 @@ class XtreamClient(private val http: HttpClient) {
     suspend fun fetchAccountStatus(s: SourceEntity): XtAccountDetails {
         val u = URLEncoder.encode(s.username.orEmpty(), "UTF-8")
         val p = URLEncoder.encode(s.password.orEmpty(), "UTF-8")
-        return http.get("${base(s)}/player_api.php?username=$u&password=$p", s.userAgent) { input ->
+        return http.get(
+            "${base(s)}/player_api.php?username=$u&password=$p", s.userAgent, retryOnConnectionFailure = true,
+        ) { input ->
             var expSec: Long? = null
             var hlsSupported = false
             var maxConnections = 0

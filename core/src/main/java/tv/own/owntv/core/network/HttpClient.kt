@@ -25,12 +25,25 @@ class HttpClient(private val client: OkHttpClient) {
     /** Non-2xx response. Thrown before the body block runs, so retrying it never re-emits parsed items. */
     class HttpStatusException(val code: Int, message: String) : IOException(message)
 
+    /**
+     * Same pool, dispatcher, proxy and DNS as [client], but with OkHttp's connection-failure recovery on.
+     * A server that closed a kept-alive socket while it sat in the pool fails the next GET on it at once;
+     * this client retries such a request on a fresh connection, before any response, with no delay.
+     */
+    private val retryingClient: OkHttpClient by lazy { client.newBuilder().retryOnConnectionFailure(true).build() }
+
+    /**
+     * [retryOnConnectionFailure]: let OkHttp retry a request whose connection failed before a response
+     * came back (a stale pooled socket, another route of the host). For small idempotent API calls that
+     * are often the first request in minutes; long downloads keep the shared client's setting.
+     */
     suspend fun <T> get(
         url: String,
         userAgent: String? = null,
         onProgress: ((Long, Long?) -> Unit)? = null,
         maxAttempts: Int = 1,
         headers: Map<String, String> = emptyMap(),
+        retryOnConnectionFailure: Boolean = false,
         block: suspend (InputStream) -> T,
     ): T = withContext(Dispatchers.IO) {
         val ua = userAgent?.takeIf { it.isNotBlank() } ?: DEFAULT_USER_AGENT
@@ -49,7 +62,7 @@ class HttpClient(private val client: OkHttpClient) {
         var attempt = 1
         while (attempt <= attempts) {
             coroutineContext.ensureActive()
-            val call = client.newCall(request)
+            val call = (if (retryOnConnectionFailure) retryingClient else client).newCall(request)
             val cancellationHook = coroutineContext[Job]?.invokeOnCompletion { cause ->
                 if (cause is CancellationException) call.cancel()
             }

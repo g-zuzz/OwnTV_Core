@@ -53,7 +53,10 @@ class HttpClientStaleSocketTest {
         }
     }
 
-    private suspend fun fetch(maxAttempts: Int) = client.get(url, maxAttempts = maxAttempts) { it.readBytes().decodeToString() }
+    private suspend fun fetch(maxAttempts: Int, retryOnConnectionFailure: Boolean = false) =
+        client.get(url, maxAttempts = maxAttempts, retryOnConnectionFailure = retryOnConnectionFailure) {
+            it.readBytes().decodeToString()
+        }
 
     /** One request that leaves its socket in the pool, then the server closes that socket. */
     private fun primeStaleSocket() = runBlocking {
@@ -74,6 +77,13 @@ class HttpClientStaleSocketTest {
         } catch (_: IOException) {
             assertEquals("no new connection was tried", 1, connections.get())
         }
+    }
+
+    @Test
+    fun `a single attempt with connection-failure recovery reconnects at once`() {
+        primeStaleSocket()
+        assertEquals("#EXTM3U", runBlocking { fetch(maxAttempts = 1, retryOnConnectionFailure = true) })
+        assertEquals(2, connections.get())
     }
 
     @Test
