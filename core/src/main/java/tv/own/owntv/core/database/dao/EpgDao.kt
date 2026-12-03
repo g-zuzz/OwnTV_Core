@@ -222,6 +222,11 @@ interface EpgDao {
     @Query("SELECT DISTINCT epgChannelId FROM epg_programmes WHERE epgChannelId IN (:epgChannelIds)")
     suspend fun epgIdsWithProgrammes(epgChannelIds: List<String>): List<String>
 
+    /** Whether any programme is stored for these sources: [countForSources] when only "none" matters,
+     *  answered by the first index entry instead of counting every row of a feed. */
+    @Query("SELECT EXISTS(SELECT 1 FROM epg_programmes WHERE sourceId IN (:sourceIds))")
+    suspend fun hasProgrammesForSources(sourceIds: List<Long>): Boolean
+
     /** The guide feeds whose channel list names any of these (normalized) guide ids. */
     @Query("SELECT DISTINCT sourceId FROM epg_channels WHERE epgChannelId IN (:epgChannelIds)")
     suspend fun feedsCarrying(epgChannelIds: List<String>): List<Long>
