@@ -1,7 +1,6 @@
 package tv.own.owntv.core.launcher
 
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 import tv.own.owntv.core.customize.CustomizationStore
 import tv.own.owntv.core.database.dao.ChannelDao
@@ -26,7 +25,7 @@ class LauncherLaunchResolver(
     private val customize: CustomizationStore,
 ) {
     suspend fun resolveLaunch(profileId: Long, deepLink: LauncherDeepLink): LauncherLaunch? = withContext(Dispatchers.IO) {
-        val sources = sourceDao.observeForProfile(profileId).first()
+        val sources = sourceDao.forProfileOnce(profileId)
         if (sources.isEmpty()) return@withContext null
         val liveIds = sources.filter { it.syncLive }.map { it.id }.toSet()
         val movieIds = sources.filter { it.syncMovies }.map { it.id }.toSet()
@@ -139,7 +138,7 @@ class LauncherLaunchResolver(
     }
 
     private suspend fun orderedEpisodes(seriesId: Long): List<EpisodeEntity> =
-        seriesDao.episodesBySeries(seriesId).first().sortedWith(tv.own.owntv.core.content.EpisodeOrder.episodes)
+        seriesDao.episodesBySeriesOnce(seriesId).sortedWith(tv.own.owntv.core.content.EpisodeOrder.episodes)
 
     private fun isCompleted(positionMs: Long, durationMs: Long): Boolean =
         durationMs > 0 && positionMs >= (durationMs * 0.95f).toLong()

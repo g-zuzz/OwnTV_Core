@@ -357,7 +357,7 @@ class RecordingManager(
                 programmes = programmes,
                 // Every row, not just the scheduled ones: a showing already recorded, failed or
                 // cancelled by hand must not come back on the next refresh.
-                existing = recordingDao.observeForProfile(rule.profileId).first(),
+                existing = recordingDao.forProfileOnce(rule.profileId),
                 now = now,
             )
             for (programme in showings) {

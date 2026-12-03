@@ -32,6 +32,10 @@ interface ContentOrderDao {
     @Query("SELECT DISTINCT contextKey FROM content_order WHERE profileId = :profileId AND mediaType = :type")
     fun observeContextKeys(profileId: Long, type: MediaType): Flow<List<String>>
 
+    /** [observeContextKeys] read once — see [EpgDao.upcomingOnce] for why it is not `.first()`. */
+    @Query("SELECT DISTINCT contextKey FROM content_order WHERE profileId = :profileId AND mediaType = :type")
+    suspend fun contextKeysOnce(profileId: Long, type: MediaType): List<String>
+
     /** Replaces a context's entire order in one transaction (commit point of a Move). */
     @Transaction
     suspend fun replaceContext(profileId: Long, type: MediaType, contextKey: String, rows: List<ContentOrderEntity>) {

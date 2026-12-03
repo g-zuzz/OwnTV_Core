@@ -1,7 +1,6 @@
 package tv.own.owntv.core.live
 
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 import tv.own.owntv.core.CorePerf
 import tv.own.owntv.core.customize.SectionCustomizations
@@ -114,7 +113,7 @@ class LiveEpgReader(
                 // the same title in Next AND at the head of Later, and Now came from whichever feed's
                 // block started last. Now is read from the same resolved rows, so it is the
                 // higher-priority feed's programme too.
-                val rows = epgSourceStore.priority().resolve(epgDao.upcoming(epgKey, at, UPCOMING_LIMIT).first())
+                val rows = epgSourceStore.priority().resolve(epgDao.upcomingOnce(epgKey, at, UPCOMING_LIMIT))
                 val nowProg = rows.onAirAt(at)
                 val future = rows.filter { it.startMs > (nowProg?.startMs ?: 0) }
                 val nextProg = future.firstOrNull()
@@ -362,7 +361,7 @@ class LiveEpgReader(
         // instant and move what comes back, or the card would disagree with the archive it describes.
         val shift = EpgShift.minutesFor(cust, ch, globalShiftMinutes)
         val at = EpgShift.toStored(atMs, shift)
-        val rows = epgSourceStore.priority().resolve(epgDao.upcoming(epgKey, at, UPCOMING_LIMIT).first())
+        val rows = epgSourceStore.priority().resolve(epgDao.upcomingOnce(epgKey, at, UPCOMING_LIMIT))
         val playing = rows.onAirAt(at)
         val then = rows.firstOrNull { it.startMs > (playing?.startMs ?: 0) }
         if (playing == null && then == null) return@withContext null

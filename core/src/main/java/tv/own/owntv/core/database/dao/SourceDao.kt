@@ -123,6 +123,14 @@ interface SourceDao {
     )
     fun observeForProfile(profileId: Long): Flow<List<SourceEntity>>
 
+    /** [observeForProfile] read once — see [EpgDao.upcomingOnce] for why it is not `.first()`. */
+    @Query(
+        "SELECT s.* FROM sources s " +
+            "INNER JOIN profile_source ps ON ps.sourceId = s.id " +
+            "WHERE ps.profileId = :profileId ORDER BY s.createdAt ASC",
+    )
+    suspend fun forProfileOnce(profileId: Long): List<SourceEntity>
+
     @Query("SELECT sourceId FROM profile_source WHERE profileId = :profileId")
     suspend fun sourceIdsForProfile(profileId: Long): List<Long>
 

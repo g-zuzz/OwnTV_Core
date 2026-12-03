@@ -221,7 +221,7 @@ class SearchReader(
         val series = customize.observeVisible(profileId, MediaType.SERIES).first()
         return when (intent) {
             SearchIntent.CONTINUE -> SearchResults(
-                channels = channelDao.recentlyWatched(profileId, limit).first()
+                channels = channelDao.recentlyWatchedOnce(profileId, limit)
                     .filter { it.sourceId in sources.liveSourceIds && !live.sealsItemIn(it.categoryId) }
                     .map { ChannelSearchResult(it, null) },
                 movies = if (sources.movieSourceIds.isEmpty()) emptyList()
@@ -240,7 +240,7 @@ class SearchReader(
                     .filterNot { series.sealsItemIn(it.categoryId) },
             )
             SearchIntent.CHANNELS -> SearchResults(
-                channels = channelDao.favoritesListAlpha(profileId).first()
+                channels = channelDao.favoritesListAlphaOnce(profileId)
                     .filter { it.sourceId in sources.liveSourceIds && !live.sealsItemIn(it.categoryId) }
                     .take(limit)
                     .map { ChannelSearchResult(it, null) },
@@ -257,7 +257,7 @@ class SearchReader(
     ): Set<Long> {
         if (cust.hiddenCategories.isEmpty() && !isKidsProfile) return emptySet()
         return AdultCategoryClassifier.hiddenCategoryIds(
-            categoryDao.observe(sourceIds, type).first(),
+            categoryDao.categoriesOnce(sourceIds, type),
             cust.hiddenCategories,
             isKidsProfile,
         )

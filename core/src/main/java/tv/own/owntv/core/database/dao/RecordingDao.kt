@@ -36,6 +36,10 @@ interface RecordingDao {
     @Query("SELECT * FROM recordings WHERE profileId = :profileId ORDER BY startMs DESC")
     fun observeForProfile(profileId: Long): Flow<List<RecordingEntity>>
 
+    /** [observeForProfile] read once — see [EpgDao.upcomingOnce] for why it is not `.first()`. */
+    @Query("SELECT * FROM recordings WHERE profileId = :profileId ORDER BY startMs DESC")
+    suspend fun forProfileOnce(profileId: Long): List<RecordingEntity>
+
     /** What the pill and the REC indicator watch. */
     @Query("SELECT * FROM recordings WHERE status = 'RECORDING' ORDER BY startMs ASC")
     fun observeRunning(): Flow<List<RecordingEntity>>

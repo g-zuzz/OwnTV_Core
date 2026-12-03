@@ -34,7 +34,7 @@ class M3uVodResort(
         if (settings.m3uVodResortChecked.first()) return
         runCatching {
             val modes = settings.playlistAutoRefresh.first()
-            sourceDao.observeAll().first().forEach { source ->
+            sourceDao.getAllOnce().forEach { source ->
                 val mode = (modes[source.id] ?: PlaylistRefresh.OFF).mode
                 if (!needsResort(source.type, mode) { candidateUrls(source.id) }) return@forEach
                 val counts = importFinalizer.contentCounts(source.id)

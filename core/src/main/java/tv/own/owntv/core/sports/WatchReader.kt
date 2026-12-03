@@ -188,7 +188,7 @@ class RoomWatchData(
         val ids = sources.liveSourceIds
         val isKids = profileDao.getById(sources.profileId)?.isKids == true
         val hiddenCats = if (cust.hiddenCategories.isEmpty() && !isKids || ids.isEmpty()) emptySet()
-        else AdultCategoryClassifier.hiddenCategoryIds(categoryDao.observe(ids, MediaType.LIVE).first(), cust.hiddenCategories, isKids)
+        else AdultCategoryClassifier.hiddenCategoryIds(categoryDao.categoriesOnce(ids, MediaType.LIVE), cust.hiddenCategories, isKids)
         return Scope(ids, { ch -> CustomizeKeys.channel(ch) !in cust.hiddenItems && (ch.categoryId == null || ch.categoryId !in hiddenCats) }, cust)
     }
 

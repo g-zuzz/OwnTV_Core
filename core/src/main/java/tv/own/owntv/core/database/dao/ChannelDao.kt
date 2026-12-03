@@ -456,6 +456,14 @@ interface ChannelDao {
     )
     fun favoritesListAlpha(profileId: Long): Flow<List<ChannelEntity>>
 
+    /** [favoritesListAlpha] read once — see [EpgDao.upcomingOnce] for why it is not `.first()`. */
+    @Query(
+        "SELECT c.* FROM channels c " +
+            "INNER JOIN favorites f ON f.itemId = c.id AND f.mediaType = 'LIVE' " +
+            "WHERE f.profileId = :profileId ORDER BY c.nameKey ASC, c.id ASC",
+    )
+    suspend fun favoritesListAlphaOnce(profileId: Long): List<ChannelEntity>
+
     // Counts via the same join the list uses, so the badge can't show favorites whose channel id went
     // stale on a re-sync (the old "(2) but the folder is empty" bug) before the relink purges them.
     @Query(
@@ -500,6 +508,14 @@ interface ChannelDao {
     )
     fun recentlyWatched(profileId: Long, limit: Int): Flow<List<ChannelEntity>>
 
+    /** [recentlyWatched] read once — see [EpgDao.upcomingOnce] for why it is not `.first()`. */
+    @Query(
+        "SELECT c.* FROM channels c " +
+            "INNER JOIN watch_history h ON h.itemId = c.id AND h.mediaType = 'LIVE' " +
+            "WHERE h.profileId = :profileId ORDER BY h.watchedAt DESC LIMIT :limit",
+    )
+    suspend fun recentlyWatchedOnce(profileId: Long, limit: Int): List<ChannelEntity>
+
     @Query(
         "SELECT c.*, h.watchedAt FROM channels c " +
             "INNER JOIN watch_history h ON h.itemId = c.id AND h.mediaType = 'LIVE' " +
@@ -519,4 +535,17 @@ interface ChannelDao {
         sourceIds: List<Long>,
         limit: Int,
     ): Flow<List<ChannelWithWatchedAt>>
+
+    /** [recentlyWatchedWithTimestampFiltered] read once — see [EpgDao.upcomingOnce] for why it is not `.first()`. */
+    @Query(
+        "SELECT c.*, h.watchedAt FROM channels c " +
+            "INNER JOIN watch_history h ON h.itemId = c.id AND h.mediaType = 'LIVE' " +
+            "WHERE h.profileId = :profileId AND c.sourceId IN (:sourceIds) " +
+            "ORDER BY h.watchedAt DESC LIMIT :limit",
+    )
+    suspend fun recentlyWatchedWithTimestampFilteredOnce(
+        profileId: Long,
+        sourceIds: List<Long>,
+        limit: Int,
+    ): List<ChannelWithWatchedAt>
 }
