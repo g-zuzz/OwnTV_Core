@@ -6,9 +6,11 @@ import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import java.util.UUID
 import tv.own.owntv.core.database.entity.CategoryEntity
@@ -181,10 +183,21 @@ class CustomizationStore(private val context: Context, private val locks: Catego
     private fun key(profileId: Long, type: MediaType) =
         stringPreferencesKey("cust_${profileId}_${type.name}")
 
-    fun observe(profileId: Long, type: MediaType): Flow<SectionCustomizations> =
-        context.customizeStore.data
-            .map { prefs -> CustomizationJson.parse(prefs[key(profileId, type)]) }
+    /**
+     * One section's customizations. Every profile and section shares one DataStore file, so any edit
+     * anywhere re-emits here: the stored text is compared first and parsed only when this section's
+     * own text changed, and the parse runs on Dispatchers.Default — with a large guide-match history it
+     * is hundreds of KB of JSON, and most collectors (and every `.first()` reader) are on the main thread.
+     */
+    fun observe(profileId: Long, type: MediaType): Flow<SectionCustomizations> {
+        val k = key(profileId, type)
+        return context.customizeStore.data
+            .map { prefs -> prefs[k] }
             .distinctUntilChanged()
+            .map(CustomizationJson::parse)
+            .distinctUntilChanged()
+            .flowOn(Dispatchers.Default)
+    }
 
     /** What browsing shows: [observe] with the locked categories the PIN has not opened this session
      *  counted as hidden. Customize and the store's own edits keep using [observe]. */
