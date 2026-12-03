@@ -38,6 +38,12 @@ open class StalkerClient(okHttpClient: OkHttpClient) {
      */
     private val client: OkHttpClient = okHttpClient.newBuilder().retryOnConnectionFailure(true).build()
 
+    /**
+     * Per portal URL, the API-endpoint candidate whose handshake last succeeded (before any redirect,
+     * which is followed again each time). In memory only; a changed portal URL is a different key.
+     */
+    private val answeringCandidate = java.util.concurrent.ConcurrentHashMap<String, String>()
+
     /** The MAC is not authorized / the token expired / the portal answered `{"js":false}`. */
     class StalkerAuthException(message: String) : IOException(message)
 
@@ -155,14 +161,20 @@ open class StalkerClient(okHttpClient: OkHttpClient) {
      * A portal that redirects the handshake to another host is used at that host from then on.
      * OkHttp drops `Authorization` on a cross-host redirect, so every later call sent to the first
      * address would reach the real portal without its token and be refused.
+     *
+     * The candidate that answered is tried first next time: a session expires every few minutes, and
+     * on a portal whose endpoint is not the first candidate each re-handshake otherwise paid for the
+     * failing ones again, inline, before a channel could open. The others still follow if it fails.
      */
     open suspend fun resolveHandshake(portalUrl: String, mac: String, userAgent: String? = null): Handshake {
         var lastError: Exception? = null
-        apiCandidates(portalUrl).forEach { apiBase ->
+        val candidates = apiCandidates(portalUrl)
+        (listOfNotNull(answeringCandidate[portalUrl]) + candidates).distinct().forEach { apiBase ->
             try {
                 var landed = apiBase
                 val token = handshake(apiBase, mac, userAgent) { landed = it }
                 Log.i(TAG, "handshake ok apiBase=$landed" + if (landed != apiBase) " redirectedFrom=$apiBase" else "")
+                answeringCandidate[portalUrl] = apiBase
                 return Handshake(landed, token)
             } catch (c: CancellationException) {
                 throw c
@@ -175,7 +187,7 @@ open class StalkerClient(okHttpClient: OkHttpClient) {
     }
 
     /** `?type=stb&action=handshake` → the Bearer token used by every authorized call. */
-    suspend fun handshake(apiBase: String, mac: String, userAgent: String? = null, onLanded: (String) -> Unit = {}): String {
+    open suspend fun handshake(apiBase: String, mac: String, userAgent: String? = null, onLanded: (String) -> Unit = {}): String {
         val url = "$apiBase?type=stb&action=handshake&token=&JsHttpRequest=1-xml"
         val js = request(url, mac, token = null, userAgent = userAgent, onLanded = onLanded) { readScalarFields(it) }
         return js["token"]?.takeIf { it.isNotBlank() }
