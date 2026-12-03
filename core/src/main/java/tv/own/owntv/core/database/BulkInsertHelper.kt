@@ -72,10 +72,12 @@ class BulkInsertHelper(
         }
     }
 
+    /** Whether [table] holds no row. EXISTS stops at the first row, where COUNT(*) walked the whole
+     *  table (over a million guide rows) while holding the writer connection. */
     suspend fun tableIsEmpty(table: String): Boolean {
         requireKnownTable(table)
         return db.useWriterConnection { connection ->
-            connection.usePrepared("SELECT COUNT(*) FROM `$table`") { it.step() && it.getLong(0) == 0L }
+            connection.usePrepared("SELECT EXISTS(SELECT 1 FROM `$table`)") { it.step() && it.getLong(0) == 0L }
         }
     }
 

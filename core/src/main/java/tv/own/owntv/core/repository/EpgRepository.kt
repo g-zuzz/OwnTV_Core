@@ -328,7 +328,7 @@ class EpgRepository(
         val aheadMs = guideAheadMs()
         val to = now + aheadMs
         val globallyEmpty = bulkInsertHelper.tableIsEmpty("epg_programmes")
-        val sourceEmpty = epgDao.countForSources(listOf(storeId)) == 0
+        val sourceEmpty = !epgDao.hasProgrammesForSources(listOf(storeId))
         val freshSource = sourceEmpty
 
         // Filter programmes to the channels the user actually has (tvg-ids + persisted matches). Public

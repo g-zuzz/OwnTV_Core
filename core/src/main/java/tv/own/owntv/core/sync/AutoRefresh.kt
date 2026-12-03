@@ -122,7 +122,7 @@ class AutoRefresh(
         runCatching {
             val sources = epgSourceStore.getAll().filter { (it.lastSyncAt ?: 0L) > 0L }
             for (src in sources) {
-                if (epgDao.countForSources(listOf(src.id)) > 0) continue
+                if (epgDao.hasProgrammesForSources(listOf(src.id))) continue
                 Log.i(TAG, "epgRefill sourceId=${src.id} — synced before but guide is empty, re-fetching")
                 epgSyncScheduler.enqueueSync(
                     src.id,
