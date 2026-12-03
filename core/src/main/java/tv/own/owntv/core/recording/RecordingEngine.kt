@@ -245,6 +245,7 @@ class RecordingEngine(
             // loop's overrun backstop, still has its bytes written down and its file kept. A DASH
             // recording's two halves are put together here, before the size is read, so the row
             // records the finished file rather than an empty one.
+            progressTicks.remove(id)
             val finished = finishDashSession(id, target) ?: target
             finish(row, finished.length(), failure, startedAt, finished.stored)
         }
@@ -306,7 +307,6 @@ class RecordingEngine(
             response.body.byteStream().use { input ->
                 target.openOutput(append = true).use { out ->
                     val buffer = ByteArray(BUFFER_BYTES)
-                    var lastTick = 0L
                     while (true) {
                         if (!currentCoroutineContext().isActive) return RecordingFailure.NONE
                         if (RecordingRules.shouldStop(clock(), row.stopMs)) return RecordingFailure.NONE
@@ -327,22 +327,7 @@ class RecordingEngine(
                             }
                         }
                         out.write(buffer, 0, read)
-                        val now = clock()
-                        if (now - lastTick > PROGRESS_INTERVAL_MS) {
-                            lastTick = now
-                            val bytes = target.length()
-                            recordingDao.updateProgress(
-                                id = row.id,
-                                status = RecordingStatus.RECORDING,
-                                failure = RecordingFailure.NONE,
-                                bytes = bytes,
-                                filePath = target.stored,
-                                startedAt = row.startedAt ?: now,
-                                endedAt = null,
-                                timestamp = now,
-                            )
-                            onProgress(RecordingProgress(row.id, row.title, row.channelName, bytes, row.stopMs))
-                        }
+                        report(row, target, onProgress)
                     }
                 }
             }
@@ -770,27 +755,40 @@ class RecordingEngine(
     private fun absoluteUrl(base: String, uri: String): String? =
         runCatching { java.net.URI(base).resolve(uri).toString() }.getOrNull()
 
-    /** Write the byte count down and tell the pill, at most twice a second. */
+    /**
+     * Tell the pill how far a recording has got, at most twice a second, and write the byte count
+     * into its row only every [ROW_WRITE_INTERVAL_MS].
+     *
+     * The row is what the guide and the Recordings screen observe, and every write re-runs their
+     * queries. The pill and the notification get the live count from [onProgress]; the row only
+     * has to keep up roughly, and [finish] writes the exact size when the recording ends.
+     */
     private suspend fun report(row: RecordingEntity, target: MediaTarget, onProgress: (RecordingProgress) -> Unit) {
         val now = clock()
-        if (now - lastReportAt < PROGRESS_INTERVAL_MS) return
-        lastReportAt = now
+        val ticks = progressTicks.getOrPut(row.id) { ProgressTicks() }
+        if (now - ticks.reportedAt < PROGRESS_INTERVAL_MS) return
+        ticks.reportedAt = now
         val bytes = target.length()
-        recordingDao.updateProgress(
-            id = row.id,
-            status = RecordingStatus.RECORDING,
-            failure = RecordingFailure.NONE,
-            bytes = bytes,
-            filePath = target.stored,
-            startedAt = row.startedAt ?: now,
-            endedAt = null,
-            timestamp = now,
-        )
+        if (now - ticks.writtenAt >= ROW_WRITE_INTERVAL_MS) {
+            ticks.writtenAt = now
+            recordingDao.updateProgress(
+                id = row.id,
+                status = RecordingStatus.RECORDING,
+                failure = RecordingFailure.NONE,
+                bytes = bytes,
+                filePath = target.stored,
+                startedAt = row.startedAt ?: now,
+                endedAt = null,
+                timestamp = now,
+            )
+        }
         onProgress(RecordingProgress(row.id, row.title, row.channelName, bytes, row.stopMs))
     }
 
-    @Volatile
-    private var lastReportAt = 0L
+    /** When each running recording last reported and last wrote its row; per recording, so two never share a slot. */
+    private val progressTicks = ConcurrentHashMap<Long, ProgressTicks>()
+
+    private class ProgressTicks(var reportedAt: Long = 0L, var writtenAt: Long = 0L)
 
     /**
      * Write down how it ended. Uses `updateProgress` and never `upsert`: the table's unique index on
@@ -885,6 +883,9 @@ class RecordingEngine(
         const val TAG = "RecordingEngine"
         const val BUFFER_BYTES = 128 * 1024
         const val PROGRESS_INTERVAL_MS = 500L
+
+        /** How often a running recording's byte count is written into its row. */
+        const val ROW_WRITE_INTERVAL_MS = 10_000L
 
         /** Temp files for a DASH recording's separate tracks, named so a reconnect finds them again. */
         const val TEMP_PREFIX = "owntv-dash-"
