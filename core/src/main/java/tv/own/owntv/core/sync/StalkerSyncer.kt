@@ -952,10 +952,15 @@ internal class StalkerSyncer(
      *
      * Deliberately **not** routed through [SyncSupport.chunked]: chunked buffers items across page
      * boundaries, so the page the cursor claims to have stored and the rows actually committed would
-     * not agree — and that agreement is the whole of resumability. Each window writes its own rows and
-     * then advances its own cursor, in that order, so the worst an interruption can cost is one
-     * window re-fetched (and re-inserting it is free: `sourceId+remoteId` is unique and the insert
-     * ignores conflicts).
+     * not agree — and that agreement is the whole of resumability. Windows are written in batches of
+     * whole windows, and a batch writes its rows and only then advances the cursors of the pages it
+     * holds, so the worst an interruption can cost is one unwritten batch re-fetched (and re-inserting
+     * it is free: `sourceId+remoteId` is unique and the insert ignores conflicts).
+     *
+     * Batched because every write invalidates whatever observes the table: the Movies and Series
+     * grids reload and the rail counts re-run. One write per window did that every few seconds for
+     * the whole drain. A batch is written at [BACKFILL_BATCH_ROWS] rows or [BACKFILL_BATCH_MS],
+     * whichever comes first — and at once for the category the user has open, which is waiting for it.
      *
      * Equally deliberately **not** wrapped in `withOptimizedBulkInsert` despite the plan's
      * "bulk-insert eligible": that drops the FTS indexes for the duration, and this runs against a
@@ -989,6 +994,53 @@ internal class StalkerSyncer(
         var failures = 0
         var paused = false
 
+        // Windows fetched but not yet written, and the cursor moves that may only follow them.
+        val batchRows = ArrayList<T>()
+        val batchShows = LinkedHashMap<String, Pair<CatalogBackfillEntity, MutableList<Pair<StalkerClient.VodItem, Int>>>>()
+        val batchCursors = LinkedHashMap<String, Int>()
+        val batchDone = ArrayList<String>()
+        var batchStartedAt = 0L
+
+        /** Write the batch: its rows first, then the cursors and finished categories they account for. */
+        suspend fun writeBatch() {
+            if (batchRows.isNotEmpty()) {
+                // `eligible = false`, so this never drops an index or a trigger — it
+                // only registers as a writer. That is the point: while another source's
+                // fresh import holds this table in bulk mode, the last-writer restore
+                // rebuilds the FTS index and *then* re-creates the AFTER_INSERT trigger, and
+                // a row written between those two statements would be in neither. Counting
+                // as a writer makes the restore wait for this batch instead. Held for one
+                // batch's insert only, never for the whole drain, so an import that is
+                // waiting to restore waits milliseconds.
+                inserted += bulkInsertHelper.withOptimizedBulkInsert(
+                    table, ftsTable, eligible = false, ftsOnly = true,
+                ) {
+                    support.insertFresh(batchRows, adapter).inserted
+                }
+                batchRows.clear()
+            }
+            for ((row, found) in batchShows.values) inserted += shows?.store(row, found) ?: 0
+            batchShows.clear()
+            for ((categoryRemoteId, nextPage) in batchCursors) {
+                catalogBackfillDao.advance(s.id, mediaType, categoryRemoteId, nextPage)
+            }
+            batchCursors.clear()
+            for (categoryRemoteId in batchDone) catalogBackfillDao.markDone(s.id, mediaType, categoryRemoteId)
+            batchDone.clear()
+            batchStartedAt = 0L
+        }
+
+        fun batchIsDue(): Boolean =
+            batchRows.size >= BACKFILL_BATCH_ROWS ||
+                (batchStartedAt > 0L && SystemClock.elapsedRealtime() - batchStartedAt >= BACKFILL_BATCH_MS)
+
+        // The user has this category open: each window is written as it lands, as before. Asked
+        // after every window, so opening the category being walked right now counts at once.
+        fun isOpen(categoryRemoteId: String): Boolean =
+            catalogPriority.current()?.let {
+                it.sourceId == s.id && it.mediaType == mediaType && it.categoryRemoteId == categoryRemoteId
+            } == true
+
         /** Walk one batch of categories from each one's stored cursor. Returns false if it yielded. */
         suspend fun drain(rows: List<CatalogBackfillEntity>): Boolean {
             // A queue rather than a plain loop, because the priority is re-read *between*
@@ -1010,6 +1062,7 @@ internal class StalkerSyncer(
                 while (next <= row.lastPage) {
                     if (yieldToUser()) {
                         Log.i(TAG, "$label backfill yielding sourceId=${s.id} cat=${row.categoryRemoteId} atPage=$next")
+                        writeBatch()
                         return false
                     }
                     currentCoroutineContext().ensureActive()
@@ -1037,32 +1090,23 @@ internal class StalkerSyncer(
                         page.items.mapIndexed { i, item -> item to sortKey(row.sortBase, pageNo, row.maxPageItems, i) }
                     }
                     val (kept, showsFound) = if (shows == null) keyed to emptyList() else keyed.partition { !it.first.isSeries }
-                    val newRows = kept.map { (item, order) -> map(item, row.categoryDbId, order) }
-                    if (newRows.isNotEmpty()) {
-                        // `eligible = false`, so this never drops an index or a trigger — it
-                        // only registers as a writer. That is the point: while another source's
-                        // fresh import holds this table in bulk mode, the last-writer restore
-                        // rebuilds the FTS index and *then* re-creates the AFTER_INSERT trigger, and
-                        // a row written between those two statements would be in neither. Counting
-                        // as a writer makes the restore wait for this window instead. Held for one
-                        // window's insert only, never for the whole drain, so an import that is
-                        // waiting to restore waits milliseconds.
-                        inserted += bulkInsertHelper.withOptimizedBulkInsert(
-                            table, ftsTable, eligible = false, ftsOnly = true,
-                        ) {
-                            support.insertFresh(newRows, adapter).inserted
-                        }
+                    kept.mapTo(batchRows) { (item, order) -> map(item, row.categoryDbId, order) }
+                    if (showsFound.isNotEmpty()) {
+                        batchShows.getOrPut(row.categoryRemoteId) { row to ArrayList() }.second += showsFound
                     }
-                    if (showsFound.isNotEmpty()) inserted += shows?.store(row, showsFound) ?: 0
                     next += good.size
-                    catalogBackfillDao.advance(s.id, mediaType, row.categoryRemoteId, next)
+                    batchCursors[row.categoryRemoteId] = next
+                    if (batchStartedAt == 0L) batchStartedAt = SystemClock.elapsedRealtime()
+                    if (isOpen(row.categoryRemoteId) || batchIsDue()) writeBatch()
                     if (good.size < fetched.size) {
                         failures++
                         continue@categories // leave the rest of this category for the next run
                     }
                 }
-                catalogBackfillDao.markDone(s.id, mediaType, row.categoryRemoteId)
+                batchDone += row.categoryRemoteId
+                if (isOpen(row.categoryRemoteId) || batchIsDue()) writeBatch()
             }
+            writeBatch()
             return true
         }
 
@@ -1264,6 +1308,12 @@ internal class StalkerSyncer(
 
         /** Flush every N channels so import progress shows early (see [chunkSize] note). */
         private const val STALKER_CHUNK = 1_500
+
+        /** The background drain writes its windows in batches of about this many rows... */
+        private const val BACKFILL_BATCH_ROWS = 1_000
+
+        /** ...or of whatever it fetched in this long, whichever comes first. */
+        private const val BACKFILL_BATCH_MS = 10_000L
 
         /**
          * A page size at or below this is the pathology the lazy setup exists for — the reference portal serves
