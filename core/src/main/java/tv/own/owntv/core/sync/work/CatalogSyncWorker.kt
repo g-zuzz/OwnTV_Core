@@ -58,11 +58,12 @@ class CatalogSyncWorker(
             Log.w(TAG, "Source $sourceId not found — skipping ($reason)")
             return Result.failure()
         }
-        // An automatic refresh never runs under a film or channel: it waits until playback stops
+        // An automatic refresh never runs under a film or channel: it waits until playback has
+        // stayed stopped for a while, so a hop to the next channel does not let it in between
         // (WorkManager restarts it later if the wait outlives the job's time limit).
         if (reason == tv.own.owntv.core.sync.AutoRefresh.REASON && watchSession.watching.value.isNotEmpty()) {
             Log.i(TAG, "auto refresh waiting for playback to stop sourceId=$sourceId")
-            watchSession.awaitIdle()
+            watchSession.awaitQuiet(tv.own.owntv.core.sync.AutoRefresh.QUIET_AFTER_PLAYBACK_MS)
         }
 
         val effective = contentTypes.effectiveFor(source)

@@ -5,6 +5,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * Which playlist the user is watching right now, so background work can step out of its way.
@@ -82,9 +83,22 @@ class WatchSession {
 
     fun isWatching(sourceId: Long): Boolean = sourceId in _watching.value
 
-    /** Suspends until nothing is playing — how an automatic refresh waits out a film. */
+    /** Suspends until nothing is playing. */
     suspend fun awaitIdle() {
         _watching.first { it.isEmpty() }
+    }
+
+    /**
+     * Suspends until nothing has played for [quietMs] in a row — how an automatic refresh waits out a
+     * film. Not just [awaitIdle]: leaving the player to pick another channel closes the session for a
+     * moment, and a refresh released in that gap would run on under the next channel.
+     */
+    suspend fun awaitQuiet(quietMs: Long) {
+        while (true) {
+            awaitIdle()
+            // Idle now. It counts once it has stayed that way; playback inside the spell starts it over.
+            withTimeoutOrNull(quietMs) { _watching.first { it.isNotEmpty() } } ?: return
+        }
     }
 
     private companion object {
