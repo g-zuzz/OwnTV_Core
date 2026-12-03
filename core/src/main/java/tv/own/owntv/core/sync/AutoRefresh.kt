@@ -173,5 +173,8 @@ class AutoRefresh(
         const val REASON = "auto_refresh"
         /** Minimum gap between resume-triggered checks (rotation, rapid background/foreground). */
         private const val RESUME_THROTTLE_MS = 60_000L
+
+        /** How long playback must have stayed stopped before a held-back refresh starts. */
+        const val QUIET_AFTER_PLAYBACK_MS = 2 * 60_000L
     }
 }
