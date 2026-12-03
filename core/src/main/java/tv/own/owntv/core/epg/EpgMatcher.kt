@@ -416,19 +416,48 @@ object EpgMatcher {
     ): List<T> {
         val target = normalizeForEpg(channelName)
         if (target.isEmpty() || items.isEmpty()) return items
-        if (items.size < PARALLEL_MIN_ITEMS) return rankForPicker(channelName, items, displayName, epgChannelId)
+        return order(items, scoreAll(items) { item -> scoreOne(target, item, displayName, epgChannelId) })
+    }
+
+    /**
+     * [rankForPickerParallel] for items whose names are **already normalized** — the stored `normName` /
+     * `normId` a [GuideCandidate] carries. Same scores, same order; only the per-candidate
+     * [normalizeForEpg] passes are gone. Those were the bulk of the cost, and the memo behind
+     * [normalizeForEpg] could not absorb them: two names per candidate overflow it on any guide of more
+     * than about two thousand channels, so a blank or broad query re-normalized nearly every one.
+     * An empty form scores 0, exactly as a missing display name does in [rankForPicker].
+     */
+    suspend fun <T> rankNormalizedForPicker(
+        channelName: String,
+        items: List<T>,
+        normName: (T) -> String,
+        normId: (T) -> String,
+    ): List<T> {
+        val target = normalizeForEpg(channelName)
+        if (target.isEmpty() || items.isEmpty()) return items
+        val targetDigits = digitRuns(target)
+        return order(items, scoreAll(items) { item ->
+            val name = normName(item)
+            val id = normId(item)
+            maxOf(
+                scoreNormalized(target, name, targetDigits, digitRuns(name)),
+                scoreNormalized(target, id, targetDigits, digitRuns(id)),
+            )
+        })
+    }
+
+    /** [score] for every item, split across all cores above [PARALLEL_MIN_ITEMS]; results in item order. */
+    private suspend fun <T> scoreAll(items: List<T>, score: (T) -> Double): List<Double> {
+        if (items.size < PARALLEL_MIN_ITEMS) return items.map(score)
         val workers = kotlin.math.max(2, Runtime.getRuntime().availableProcessors())
         val chunkSize = (items.size + workers - 1) / workers
-        val scores = coroutineScope {
+        return coroutineScope {
             val parts = ArrayList<Deferred<List<Double>>>()
             for (chunk in items.chunked(chunkSize)) {
-                parts += async(Dispatchers.Default) {
-                    chunk.map { item -> scoreOne(target, item, displayName, epgChannelId) }
-                }
+                parts += async(Dispatchers.Default) { chunk.map(score) }
             }
             parts.flatMap { it.await() }
         }
-        return order(items, scores)
     }
 
     private fun <T> scoreOne(

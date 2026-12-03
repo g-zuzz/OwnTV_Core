@@ -152,10 +152,14 @@ class EpgAutoMatcher(
      * Candidates that carry programmes go first. The scorer keeps the first of equal scores, and feeds
      * often list one channel twice under the same name — once empty — so an empty entry seen first
      * won the tie, was then withheld for having no programmes, and the channel stayed unmatched.
+     *
+     * Built from the normalized forms each [GuideCandidate] already carries (stored at sync), rather
+     * than normalizing every candidate's name and id again on each run.
      */
-    private fun prepareWithProgrammesFirst(candidates: List<GuideCandidate>) = EpgMatcher.prepare(
-        candidates.sortedByDescending { it.hasProgrammes }.map { EpgMatcher.Candidate(it.epgChannelId, it.displayName) },
-    )
+    private fun prepareWithProgrammesFirst(candidates: List<GuideCandidate>) =
+        candidates.sortedByDescending { it.hasProgrammes }.map {
+            EpgMatcher.Prepared(it.epgChannelId, it.displayName, it.normName, it.normId)
+        }
 
     private fun EpgMatcher.Result.toSuggestion(channel: ChannelEntity, hasProgrammes: Boolean) =
         AutoMatchSuggestion(

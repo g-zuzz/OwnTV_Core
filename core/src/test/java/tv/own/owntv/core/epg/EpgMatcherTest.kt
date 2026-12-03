@@ -150,6 +150,32 @@ class EpgMatcherTest {
     }
 
     @Test
+    fun rankNormalizedForPicker_ordersExactlyAsRankingTheRawNames() = runBlocking {
+        // The picker ranks on the stored normalized forms; that must change the cost only. Both sizes:
+        // below and above the parallel split.
+        for (size in listOf(50, 900)) {
+            val items = (1..size).map { i ->
+                when (i % 5) {
+                    0 -> "MTV $i" to "mtv$i.fr"
+                    1 -> "FR| MTV HD" to "mtv.fr"
+                    2 -> "КИНОПРЕМЬЕРА" to "209"
+                    3 -> "Zebra TV $i" to "zebra$i"
+                    else -> "" to "only.an.id.$i"
+                }
+            }
+            val raw = EpgMatcher.rankForPickerParallel("FR| MTV", items, { it.first.ifEmpty { null } }, { it.second })
+            val normalized = EpgMatcher.rankNormalizedForPicker(
+                "FR| MTV",
+                items,
+                { EpgMatcher.normalizeForEpg(it.first) },
+                { EpgMatcher.normalizeForEpg(it.second) },
+            )
+            assertEquals(raw, normalized)
+            assertEquals("FR| MTV HD", normalized.first().first)
+        }
+    }
+
+    @Test
     fun jaroWinkler_identicalAndDisjoint() {
         assertEquals(1.0, EpgMatcher.jaroWinkler("cnn", "cnn"), 0.0)
         assertEquals(0.0, EpgMatcher.jaroWinkler("cnn", ""), 0.0)
