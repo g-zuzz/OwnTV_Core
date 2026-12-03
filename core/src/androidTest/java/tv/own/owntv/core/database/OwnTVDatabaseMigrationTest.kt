@@ -772,6 +772,39 @@ class OwnTVDatabaseMigrationTest {
         }
     }
 
+    /** v57 → v58 adds the `(sourceId, categoryId)` count indexes; every catalogue row is kept. */
+    @Test
+    fun migrateVersion57To58_addsCategoryCountIndexes_keepingCatalogue() {
+        context.deleteDatabase(DB_NAME)
+        val db57 = context.openOrCreateDatabase(DB_NAME, Context.MODE_PRIVATE, null)
+        try {
+            executeSchemaQueries(db57, "tv.own.owntv.core.database.OwnTVDatabase/57.json")
+            db57.execSQL(
+                "INSERT INTO sources (id, name, type, url, syncLive, syncMovies, syncSeries, hlsSupported, preferHls, " +
+                    "livePrerollSecs, liveLatencyCustomSecs, maxConnections, maxConnectionsProbedAt, createdAt) " +
+                    "VALUES (1, 'Panel', 'XTREAM', 'http://panel.test', 1, 1, 1, 0, 0, -1, -1, 0, 0, 1)",
+            )
+            db57.execSQL("INSERT INTO categories (id, sourceId, mediaType, name, sortOrder) VALUES (4, 1, 'LIVE', 'News', 0)")
+            db57.execSQL("INSERT INTO channels (id, sourceId, categoryId, name, streamUrl, sortOrder, catchup, catchupDays) VALUES (1, 1, 4, 'One', 'http://panel.test/1.ts', 0, 0, 0)")
+            db57.execSQL("INSERT INTO movies (id, sourceId, name, streamUrl, sortOrder) VALUES (1, 1, 'Film', 'http://panel.test/m.mp4', 0)")
+            db57.execSQL("INSERT INTO series (id, sourceId, name, sortOrder) VALUES (1, 1, 'Show', 0)")
+            db57.version = 57
+        } finally {
+            db57.close()
+        }
+
+        val db = openWithAllMigrations()
+        try {
+            val sqlite = openForAssertions(db)
+            for (table in listOf("channels", "movies", "series")) {
+                assertIndexExists(sqlite, "index_${table}_sourceId_categoryId")
+                assertCount(sqlite, table, 1)
+            }
+        } finally {
+            db.close()
+        }
+    }
+
     private fun seedNamedContent(version: Int) {
         context.deleteDatabase(DB_NAME)
         val old = context.openOrCreateDatabase(DB_NAME, Context.MODE_PRIVATE, null)

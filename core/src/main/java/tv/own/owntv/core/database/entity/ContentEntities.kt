@@ -58,6 +58,9 @@ data class CategoryEntity(
         Index(value = ["sourceId", "sortOrder", "name"]),
         Index(value = ["categoryId", "sortOrder", "name"]),
         Index(value = ["sourceId", "number"]),
+        // Per-category counts beside the rail and the hidden-category "All" count (v58): read from
+        // this index alone instead of every row of the selected playlists.
+        Index(value = ["sourceId", "categoryId"]),
     ],
 )
 @Immutable
@@ -183,6 +186,8 @@ fun resolveStreamUrl(url: String, source: SourceEntity?): String {
         Index(value = ["sourceId", "addedAt", "sortOrder"]),
         Index(value = ["categoryId", "addedAt", "sortOrder"]),
         Index(value = ["sourceId", "titleSignature", "parsedYear"]),
+        // Per-category counts (v58) — see ChannelEntity.
+        Index(value = ["sourceId", "categoryId"]),
     ],
 )
 @Immutable
@@ -247,6 +252,8 @@ data class MovieEntity(
         Index(value = ["sourceId", "addedAt", "sortOrder"]),
         Index(value = ["categoryId", "addedAt", "sortOrder"]),
         Index(value = ["sourceId", "titleSignature", "parsedYear"]),
+        // Per-category counts (v58) — see ChannelEntity.
+        Index(value = ["sourceId", "categoryId"]),
     ],
 )
 @Immutable
