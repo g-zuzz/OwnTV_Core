@@ -1,7 +1,9 @@
 package tv.own.owntv.core.content
 
 import androidx.compose.runtime.Immutable
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withContext
 import tv.own.owntv.core.customize.CustomizationStore
 import tv.own.owntv.core.customize.CustomizeKeys
 import tv.own.owntv.core.customize.SectionCustomizations
@@ -94,14 +96,18 @@ class SearchReader(
      *
      * [sources] is the profile's active playlists, per section, so a section switched Off never
      * surfaces. Returns nothing at all when the profile has no sources — there is nothing to search.
+     *
+     * Runs on Dispatchers.Default whoever calls it: both apps call it from a view-model scope, and a
+     * query outside A–Z lowercases every guide title in the window ([EpgDao.searchTitles]) besides the
+     * customization and category filtering, which froze the search screen on the main thread.
      */
     suspend fun search(
         profileId: Long,
         sources: ActiveProfileSources,
         query: String,
         limit: Int = MATCH_LIMIT,
-    ): SearchResults {
-        if (profileId < 0 || !sources.hasAny) return SearchResults()
+    ): SearchResults = withContext(Dispatchers.Default) {
+        if (profileId < 0 || !sources.hasAny) return@withContext SearchResults()
         val fts = ftsQuery(query)
         val custLive = customize.observeVisible(profileId, MediaType.LIVE).first()
         val custMovie = customize.observeVisible(profileId, MediaType.MOVIE).first()
@@ -110,7 +116,7 @@ class SearchReader(
         val hiddenLiveCats = hiddenCategoryIds(sources.liveSourceIds, MediaType.LIVE, custLive, isKids)
         val hiddenMovieCats = hiddenCategoryIds(sources.movieSourceIds, MediaType.MOVIE, custMovie, isKids)
         val hiddenSeriesCats = hiddenCategoryIds(sources.seriesSourceIds, MediaType.SERIES, custSeries, isKids)
-        return SearchResults(
+        SearchResults(
             channels = if (sources.liveSourceIds.isEmpty()) emptyList() else
                 (
                     if (fts != null) channelDao.searchListDetailedFts(fts, sources.liveSourceIds, limit)
