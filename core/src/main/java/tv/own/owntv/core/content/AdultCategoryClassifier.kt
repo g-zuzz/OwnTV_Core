@@ -29,11 +29,34 @@ object AdultCategoryClassifier {
         Regex("\\brated\\s+r\\b"),
     )
 
+    private val COMBINING_MARKS = Regex("\\p{M}+")
+    private val NON_WORD = Regex("[^\\p{L}\\p{N}+]")
+    private val SPACES = Regex("\\s+")
+
+    /**
+     * Answers per category name. A kids profile classifies every category of a section on each Home,
+     * Guide and Search load, and the answer for a name never changes; the classification itself is an
+     * NFKD pass, four replaces and up to a dozen regex scans. Bounded and LRU like the guide matcher's
+     * memo, so a huge catalogue cannot grow it without limit.
+     */
+    private const val CACHE_MAX = 4_096
+    private val cache = object : LinkedHashMap<String, Boolean>(256, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Boolean>?): Boolean =
+            size > CACHE_MAX
+    }
+
     fun isAdult(categoryName: String?): Boolean {
         if (categoryName.isNullOrBlank()) return false
+        synchronized(cache) { cache[categoryName] }?.let { return it }
+        val answer = classify(categoryName)
+        synchronized(cache) { cache[categoryName] = answer }
+        return answer
+    }
+
+    private fun classify(categoryName: String): Boolean {
         val raw = compact(categoryName.lowercase(Locale.ROOT))
         val withoutMarks = Normalizer.normalize(categoryName, Normalizer.Form.NFKD)
-            .replace(Regex("\\p{M}+"), "")
+            .replace(COMBINING_MARKS, "")
         val normalized = compact(withoutMarks.lowercase(Locale.ROOT))
         return listOf(raw, normalized).distinct().any { candidate ->
             val withoutSafePhrases = safeExceptions.fold(candidate) { value, exception ->
@@ -70,7 +93,7 @@ object AdultCategoryClassifier {
     }
 
     private fun compact(value: String): String = value
-            .replace(Regex("[^\\p{L}\\p{N}+]"), " ")
-            .replace(Regex("\\s+"), " ")
+            .replace(NON_WORD, " ")
+            .replace(SPACES, " ")
             .trim()
 }
