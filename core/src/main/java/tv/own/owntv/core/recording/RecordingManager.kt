@@ -9,6 +9,8 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import tv.own.owntv.core.customize.CustomizationStore
+import tv.own.owntv.core.customize.SectionCustomizations
 import tv.own.owntv.core.database.dao.ChannelDao
 import tv.own.owntv.core.database.dao.EpgDao
 import tv.own.owntv.core.database.dao.RecordingDao
@@ -24,6 +26,7 @@ import tv.own.owntv.core.live.StreamPurpose
 import tv.own.owntv.core.live.connectionBudget
 import tv.own.owntv.core.database.dao.SourceDao
 import tv.own.owntv.core.live.OpenStreamRegistry
+import tv.own.owntv.core.model.MediaType
 import tv.own.owntv.core.model.RecordingFailure
 import tv.own.owntv.core.model.RecordingStatus
 import tv.own.owntv.core.settings.SettingsRepository
@@ -55,6 +58,8 @@ class RecordingManager(
     private val scheduler: RecordingScheduler,
     private val channelDao: ChannelDao,
     private val epgDao: EpgDao,
+    /** Each profile's manual guide matches, so a rule reads the guide the user sees. */
+    private val customize: CustomizationStore,
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
@@ -340,9 +345,13 @@ class RecordingManager(
         val now = System.currentTimeMillis()
         val rules = recordingDao.enabledRules()
         if (rules.isEmpty()) return@withContext
+        val customizations = HashMap<Long, SectionCustomizations>()
         for (rule in rules) {
             val channel = channelDao.getById(rule.channelId) ?: continue
-            val epgKey = rule.epgChannelId ?: channel.epgChannelId ?: continue
+            // Programmes are stored under a trimmed, lower-cased id, and a channel the user matched
+            // by hand reads its guide under that match. The raw tvg-id found nothing for either.
+            val cust = customizations.getOrPut(rule.profileId) { customize.observe(rule.profileId, MediaType.LIVE).first() }
+            val epgKey = RecordingRuleMatcher.guideKeyFor(rule, channel, cust) ?: continue
             // No source filter: a series rule matches on the channel's guide, and that guide routinely
             // arrives from a separate EPG feed rather than the playlist the channel came from. Pinning
             // it to the channel's own source made a rule miss showings that were sitting in the table.

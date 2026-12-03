@@ -400,8 +400,9 @@ val dataModule = module {
     // inexact plus a bigger head start where they do not.
     single { tv.own.owntv.core.recording.RecordingScheduler(androidContext(), get()) }
     // context, recordingDao, sourceDao, settings, openStreamRegistry, engine, scheduler,
-    // channelDao + epgDao (series rules: "every showing of this title on this channel" has to read
-    // the guide to find out what the showings are)
+    // channelDao + epgDao + customizationStore (series rules: "every showing of this title on this
+    // channel" has to read the guide, under the channel's manual match if it has one, to find out
+    // what the showings are)
     // `createdAtStart` is the fix for a defect found on a real television: some manufacturers'
     // auto-start policies never deliver BOOT_COMPLETED to an app the user has not "allowed", so
     // RecordingBootReceiver simply does not run and a recording scheduled across a reboot is never
@@ -414,7 +415,7 @@ val dataModule = module {
     // only database read is `recordings` — a handful of rows — and it happens off the main thread.
     single(createdAtStart = true) {
         tv.own.owntv.core.recording.RecordingManager(
-            androidContext(), get(), get(), get(), get(), get(), get(), get(), get(),
+            androidContext(), get(), get(), get(), get(), get(), get(), get(), get(), get(),
         )
     }
     // Programme reminders: context, reminderDao — then reminderDao, scheduler. Eager for the

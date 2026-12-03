@@ -3,9 +3,13 @@ package tv.own.owntv.core.recording
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
+import org.junit.Assert.assertNull
 import org.junit.Test
+import tv.own.owntv.core.customize.SectionCustomizations
+import tv.own.owntv.core.database.entity.ChannelEntity
 import tv.own.owntv.core.database.entity.EpgProgrammeEntity
 import tv.own.owntv.core.database.entity.RecordingEntity
+import tv.own.owntv.core.database.entity.RecordingRuleEntity
 import tv.own.owntv.core.model.RecordingStatus
 
 /**
@@ -83,6 +87,15 @@ class RecordingRuleMatcherTest {
     }
 
     // --- Which showings get a timer ---
+
+    private fun channel(epgChannelId: String?, remoteId: String? = null) = ChannelEntity(
+        id = 7, sourceId = 3, name = "News One", streamUrl = "http://x/1", epgChannelId = epgChannelId, remoteId = remoteId,
+    )
+
+    private fun rule(epgChannelId: String?) = RecordingRuleEntity(
+        profileId = 1, sourceId = 3, channelId = 7, channelName = "News One", epgChannelId = epgChannelId,
+        title = "The News", titleKey = key,
+    )
 
     private fun programme(id: Long, title: String, start: Long) = EpgProgrammeEntity(
         id = id,
@@ -179,6 +192,33 @@ class RecordingRuleMatcherTest {
     fun `a rule with no usable title schedules nothing`() {
         val programmes = listOf(programme(1, "The News", nine))
         assertTrue(RecordingRuleMatcher.showingsToSchedule("", 7, programmes, emptyList(), nine - hour).isEmpty())
+    }
+
+    // --- Which guide a rule reads ---
+
+    @Test
+    fun `a rule reads the guide under the trimmed, lower-cased id programmes are stored by`() {
+        // Providers send mixed-case ids with stray spaces; the guide stores them folded.
+        val channel = channel(epgChannelId = " News.One.UK ")
+        val rule = rule(epgChannelId = " News.One.UK ")
+        assertEquals("news.one.uk", RecordingRuleMatcher.guideKeyFor(rule, channel, SectionCustomizations()))
+    }
+
+    @Test
+    fun `a channel matched by hand reads the guide it was matched to`() {
+        val channel = channel(epgChannelId = "News.One.UK", remoteId = "101")
+        val cust = SectionCustomizations(epgMatches = mapOf("3:101" to "News.Two.UK"))
+        assertEquals("news.two.uk", RecordingRuleMatcher.guideKeyFor(rule(epgChannelId = "News.One.UK"), channel, cust))
+        // Even when the channel has no guide id of its own.
+        val bare = channel(epgChannelId = null, remoteId = "101")
+        assertEquals("news.two.uk", RecordingRuleMatcher.guideKeyFor(rule(epgChannelId = null), bare, cust))
+    }
+
+    @Test
+    fun `the id saved with the rule stands in only when the channel has none`() {
+        val cust = SectionCustomizations()
+        assertEquals("news.one.uk", RecordingRuleMatcher.guideKeyFor(rule(epgChannelId = "News.One.UK"), channel(epgChannelId = null), cust))
+        assertNull(RecordingRuleMatcher.guideKeyFor(rule(epgChannelId = " "), channel(epgChannelId = null), cust))
     }
 
     // --- Turning a rule off ---

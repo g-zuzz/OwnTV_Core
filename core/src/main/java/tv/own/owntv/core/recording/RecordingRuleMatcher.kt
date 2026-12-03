@@ -1,7 +1,11 @@
 package tv.own.owntv.core.recording
 
+import tv.own.owntv.core.customize.SectionCustomizations
+import tv.own.owntv.core.database.entity.ChannelEntity
 import tv.own.owntv.core.database.entity.EpgProgrammeEntity
 import tv.own.owntv.core.database.entity.RecordingEntity
+import tv.own.owntv.core.database.entity.RecordingRuleEntity
+import tv.own.owntv.core.live.epgKeyOf
 import tv.own.owntv.core.model.RecordingStatus
 
 /**
@@ -93,6 +97,15 @@ object RecordingRuleMatcher {
                 fold(programme.title) == titleKey
         }
     }
+
+    /**
+     * The guide id [rule]'s showings are read under: the one the guide itself shows [channel]'s
+     * programmes under — a manual guide match first, then the channel's own id — trimmed and
+     * lower-cased, as programmes are stored. The id saved with the rule only stands in when the
+     * channel no longer has one. Null when there is no guide to read.
+     */
+    fun guideKeyFor(rule: RecordingRuleEntity, channel: ChannelEntity, cust: SectionCustomizations): String? =
+        epgKeyOf(channel, cust) ?: rule.epgChannelId?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
 
     /**
      * Rows this rule created that are still to come — what has to be cancelled when the user turns
