@@ -161,8 +161,15 @@ class LauncherRecommendationPlanner(
 
     fun movieStableKeyHash(movie: MovieEntity): Long = stableHash64(movieStableKey(movie))
 
-    fun episodeStableKeyHash(show: SeriesEntity, episode: EpisodeEntity): Long =
-        stableHash64(episodeStableKey(show, episode))
+    /**
+     * The key of a show's one Watch Next card. Progress on any of its episodes updates that card, as
+     * Continue watching keeps one entry per show; keyed by episode, finishing one episode published
+     * "Next" under its key and the next episode's own progress then added a second card for the show.
+     */
+    fun seriesStableKey(show: SeriesEntity): String =
+        "series:${show.sourceId}:${show.remoteId ?: show.name}"
+
+    fun seriesStableKeyHash(show: SeriesEntity): Long = stableHash64(seriesStableKey(show))
 
     fun liveStableKey(channel: ChannelEntity): Long = stableHash64(liveStableKeyString(channel))
 
