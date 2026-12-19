@@ -800,6 +800,65 @@ class OwnTVDatabaseMigrationTest {
         }
     }
 
+    /** v58 → v59 adds the `(sourceId, categoryId)` count indexes; every catalogue row is kept. */
+    @Test
+    fun migrateVersion58To59_addsCategoryCountIndexes_keepingCatalogue() {
+        seedCatalogueAt58()
+        val db = openWithAllMigrations()
+        try {
+            val sqlite = openForAssertions(db)
+            for (table in listOf("channels", "movies", "series")) {
+                assertIndexExists(sqlite, "index_${table}_sourceId_categoryId")
+                assertCount(sqlite, table, 1)
+            }
+        } finally {
+            db.close()
+        }
+    }
+
+    /** A v58 database from a build that numbered these indexes v58: it has them, but no `local_file_progress`. */
+    @Test
+    fun migrateVersion58To59_fromTheIndexesAsV58_addsLocalProgress() {
+        seedCatalogueAt58 { db58 ->
+            db58.execSQL("DROP TABLE local_file_progress")
+            for (table in listOf("channels", "movies", "series")) {
+                db58.execSQL("CREATE INDEX IF NOT EXISTS `index_${table}_sourceId_categoryId` ON `$table` (`sourceId`, `categoryId`)")
+            }
+        }
+        val db = openWithAllMigrations()
+        try {
+            val sqlite = openForAssertions(db)
+            assertCount(sqlite, "local_file_progress", 0)
+            for (table in listOf("channels", "movies", "series")) {
+                assertIndexExists(sqlite, "index_${table}_sourceId_categoryId")
+                assertCount(sqlite, table, 1)
+            }
+        } finally {
+            db.close()
+        }
+    }
+
+    private fun seedCatalogueAt58(adjust: (android.database.sqlite.SQLiteDatabase) -> Unit = {}) {
+        context.deleteDatabase(DB_NAME)
+        val db58 = context.openOrCreateDatabase(DB_NAME, Context.MODE_PRIVATE, null)
+        try {
+            executeSchemaQueries(db58, "tv.own.owntv.core.database.OwnTVDatabase/58.json")
+            db58.execSQL(
+                "INSERT INTO sources (id, name, type, url, syncLive, syncMovies, syncSeries, hlsSupported, preferHls, " +
+                    "livePrerollSecs, liveLatencyCustomSecs, maxConnections, maxConnectionsProbedAt, createdAt) " +
+                    "VALUES (1, 'Panel', 'XTREAM', 'http://panel.test', 1, 1, 1, 0, 0, -1, -1, 0, 0, 1)",
+            )
+            db58.execSQL("INSERT INTO categories (id, sourceId, mediaType, name, sortOrder) VALUES (4, 1, 'LIVE', 'News', 0)")
+            db58.execSQL("INSERT INTO channels (id, sourceId, categoryId, name, streamUrl, sortOrder, catchup, catchupDays) VALUES (1, 1, 4, 'One', 'http://panel.test/1.ts', 0, 0, 0)")
+            db58.execSQL("INSERT INTO movies (id, sourceId, name, streamUrl, sortOrder) VALUES (1, 1, 'Film', 'http://panel.test/m.mp4', 0)")
+            db58.execSQL("INSERT INTO series (id, sourceId, name, sortOrder) VALUES (1, 1, 'Show', 0)")
+            adjust(db58)
+            db58.version = 58
+        } finally {
+            db58.close()
+        }
+    }
+
     @Test
     fun localFileProgressUsesProfileAndSizeAndPrunesExpiredRows() = runBlocking {
         val db = ownTVTestDatabase()
